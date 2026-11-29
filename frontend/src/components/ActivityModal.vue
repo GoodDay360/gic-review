@@ -49,6 +49,7 @@ async function share() {
     :open="!!props.subject"
     :title="props.subject?.name ?? ''"
     description="What would you like to do?"
+    :close-on-back="false"
     @close="emit('close')"
   >
     <template #header-prepend>

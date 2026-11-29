@@ -16,8 +16,13 @@ const props = withDefaults(
     size?: 'sm' | 'md' | 'lg' | 'xl'
     /** Keep the dialog open on outside click / Esc (e.g. while saving). */
     persistent?: boolean
+    /**
+     * Browser Back closes the dialog (and cancels that navigation). Turn off for dialogs whose
+     * open state lives in the URL, so Back can change the route.
+     */
+    closeOnBack?: boolean
   }>(),
-  { size: 'md', description: undefined, persistent: false },
+  { size: 'md', description: undefined, persistent: false, closeOnBack: true },
 )
 const emit = defineEmits<{ close: [] }>()
 
@@ -40,6 +45,7 @@ const model = computed({
     v-model="model"
     :max-width="sizes[size]"
     :persistent="persistent"
+    :close-on-back="closeOnBack"
     :fullscreen="xs && size !== 'sm'"
     :transition="xs ? 'dialog-bottom-transition' : 'scale-transition'"
     :aria-labelledby="titleId"

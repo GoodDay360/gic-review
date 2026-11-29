@@ -46,6 +46,9 @@ const model = computed({
   >
     <v-card :rounded="xs && size !== 'sm' ? 0 : 'xl'" class="bg-ctp-base">
       <v-card-item class="border-b border-ctp-surface0 px-5 py-4">
+        <template v-if="$slots['header-prepend']" #prepend>
+          <slot name="header-prepend" />
+        </template>
         <v-card-title :id="titleId" class="p-0 text-lg font-semibold text-wrap">
           {{ title }}
         </v-card-title>
@@ -53,7 +56,6 @@ const model = computed({
           <span class="text-ctp-subtext0">{{ description }}</span>
         </v-card-subtitle>
         <template #append>
-          <slot name="header-actions" />
           <v-btn
             icon="mdi-close"
             variant="text"

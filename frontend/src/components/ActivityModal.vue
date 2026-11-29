@@ -51,7 +51,7 @@ async function share() {
     description="What would you like to do?"
     @close="emit('close')"
   >
-    <template #header-actions>
+    <template #header-prepend>
       <v-btn
         icon="mdi-share-variant-outline"
         variant="text"

@@ -53,6 +53,7 @@ const model = computed({
           <span class="text-ctp-subtext0">{{ description }}</span>
         </v-card-subtitle>
         <template #append>
+          <slot name="header-actions" />
           <v-btn
             icon="mdi-close"
             variant="text"

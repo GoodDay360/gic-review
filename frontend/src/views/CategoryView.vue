@@ -1,8 +1,12 @@
 <script setup lang="ts">
-/** Step 2: the subjects of one category. Clicking a subject opens the activity modal. */
+/**
+ * Step 2: the subjects of one category. Clicking a subject opens the activity modal, whose
+ * state lives in the URL (`/categories/<category>/<subject>`) so it can be shared.
+ */
 import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
-import { api } from '@/api/client'
+import { api, errorMessage } from '@/api/client'
 import type { Subject, CategoryWithSubjects } from '@/api/types'
 import ActivityModal from '@/components/ActivityModal.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -12,8 +16,12 @@ import SkeletonBlock from '@/components/SkeletonBlock.vue'
 import SubjectCard from '@/components/SubjectCard.vue'
 import { useInfiniteSearch } from '@/composables/useInfiniteSearch'
 import { rememberCategory } from '@/composables/lastCategory'
+import { useToastStore } from '@/stores/toast'
+import { categoryPath, subjectApiPath } from '@/utils/subjectPaths'
 
-const props = defineProps<{ categorySlug: string }>()
+const props = defineProps<{ categorySlug: string; subjectSlug?: string }>()
+const router = useRouter()
+const toast = useToastStore()
 const category = ref<CategoryWithSubjects | null>(null)
 const {
   search,
@@ -39,16 +47,55 @@ watch(
   () => props.categorySlug,
   () => {
     category.value = null
-    selected.value = null
     if (search.value) search.value = ''
     else reset()
   },
 )
-watch(category, (y) => {
-  if (y) {
-    rememberCategory(y.slug)
-    document.title = `${y.name} · ${import.meta.env.VITE_APP_NAME || 'GIC Review'}`
-  }
+
+// The URL decides which subject's modal is open; a shared link may name one not loaded yet.
+let lookup = 0
+watch(
+  () => [props.categorySlug, props.subjectSlug] as const,
+  async ([cat, slug]) => {
+    const token = ++lookup
+    if (!slug) {
+      selected.value = null
+      return
+    }
+    if (selected.value?.slug === slug && selected.value.category_slug === cat) return
+    const known = subjects.value.find((s) => s.slug === slug)
+    if (known) {
+      selected.value = known
+      return
+    }
+    try {
+      const subject = await api.get<Subject>(subjectApiPath(cat, slug))
+      if (token === lookup) selected.value = subject
+    } catch (err) {
+      if (token !== lookup) return
+      toast.error(errorMessage(err), 'Couldn’t open this subject')
+      router.replace(categoryPath(cat))
+    }
+  },
+  { immediate: true },
+)
+
+function open(subject: Subject) {
+  selected.value = subject
+  router.push(categoryPath(props.categorySlug, subject.slug))
+}
+
+function close() {
+  const path = categoryPath(props.categorySlug)
+  // Opened from this page: go back so Back doesn't reopen it; opened from a link: drop the slug.
+  if (window.history.state?.back === path) router.back()
+  else router.replace(path)
+}
+
+watch([category, selected], ([y, s]) => {
+  if (y) rememberCategory(y.slug)
+  const name = s?.name ?? y?.name
+  if (name) document.title = `${name} · ${import.meta.env.VITE_APP_NAME || 'GIC Review'}`
 })
 </script>
 
@@ -113,7 +160,7 @@ watch(category, (y) => {
           :subject="s"
           data-aos="fade-up"
           :data-aos-delay="(i % 3) * 70"
-          @select="selected = $event"
+          @select="open"
         />
       </div>
       <InfiniteScrollSentinel
@@ -124,6 +171,6 @@ watch(category, (y) => {
       />
     </template>
 
-    <ActivityModal :subject="selected" @close="selected = null" />
+    <ActivityModal :subject="selected" @close="close" />
   </div>
 </template>

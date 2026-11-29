@@ -6,6 +6,12 @@ const enc = encodeURIComponent
 
 export type SubjectPage = 'review' | 'quizzes'
 
+/** App route of a category's subject list (with `subjectSlug`, its activity modal open). */
+export function categoryPath(categorySlug: string, subjectSlug?: string) {
+  const base = `/categories/${enc(categorySlug)}`
+  return subjectSlug ? `${base}/${enc(subjectSlug)}` : base
+}
+
 /** App route of a subject page. */
 export function subjectPagePath(categorySlug: string, subjectSlug: string, page: SubjectPage) {
   return `/categories/${enc(categorySlug)}/${enc(subjectSlug)}/${page}`

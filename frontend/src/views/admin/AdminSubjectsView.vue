@@ -9,6 +9,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { Subject, SubjectInput } from '@/api/types'
 import { loadManagedCategories, type ManagedSubject, type ManagedCategory } from '@/api/categories'
+import type { FilterId } from '@/components/admin/CategorySubjectFilter.vue'
 import ShareDialog from '@/components/admin/ShareDialog.vue'
 import BaseModal from '@/components/BaseModal.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -28,8 +29,24 @@ const { data: categories, run } = useAsync(loadManagedCategories, [] as ManagedC
 onMounted(run)
 const subjects = computed<ManagedSubject[]>(() => categories.value.flatMap((y) => y.subjects))
 /** Searched and paged on the server (20 per page, infinite scroll). */
-const { search, items, loading, loadingMore, hasMore, error, loadMore, retry, reset } =
-  useManagedList<ManagedSubject>('/admin/subjects')
+const {
+  search,
+  category: categoryFilter,
+  items,
+  loading,
+  loadingMore,
+  hasMore,
+  error,
+  loadMore,
+  retry,
+  reset,
+  isFiltered,
+} = useManagedList<ManagedSubject>('/admin/subjects')
+/** Category filter options ('' = all). */
+const categoryFilterItems = computed(() => [
+  { title: 'All categories', value: '' as FilterId },
+  ...categories.value.map((c) => ({ title: c.name, value: c.id as FilterId })),
+])
 /** Reload both the category data and the subject list after a change. */
 function refresh() {
   run()
@@ -177,6 +194,17 @@ async function cleanupOrphans() {
       </div>
     </div>
 
+    <v-autocomplete
+      :model-value="categoryFilter"
+      :items="categoryFilterItems"
+      label="Category"
+      prepend-inner-icon="mdi-shape-outline"
+      hide-details
+      auto-select-first
+      no-data-text="No matching category"
+      class="w-full sm:max-w-xs"
+      @update:model-value="(v: FilterId | null) => (categoryFilter = v ?? '')"
+    />
     <SearchBar v-model="search" label="Search subjects" placeholder="Search subjects…" />
 
     <div v-if="loading && !items.length" class="space-y-2">
@@ -193,9 +221,9 @@ async function cleanupOrphans() {
       >
     </EmptyState>
     <EmptyState
-      v-else-if="!items.length && search.trim()"
+      v-else-if="!items.length && isFiltered()"
       title="No matching subjects"
-      message="Try another search."
+      message="Try another search or category."
       icon="mdi-magnify-close"
     />
     <EmptyState

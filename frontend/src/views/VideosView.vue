@@ -288,7 +288,7 @@ function open(v: Video) {
               :variant="finished.has(selected.youtube_id) ? 'flat' : 'tonal'"
               :color="finished.has(selected.youtube_id) ? 'success' : undefined"
               :prepend-icon="
-                finished.has(selected.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+                finished.has(selected.youtube_id) ? 'mdi-check-circle' : 'mdi-close-circle-outline'
               "
               :aria-pressed="finished.has(selected.youtube_id)"
               @click="toggleFinished(selected)"
@@ -342,7 +342,7 @@ function open(v: Video) {
                     :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
                     :color="finished.has(v.youtube_id) ? 'success' : undefined"
                     :prepend-icon="
-                      finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+                      finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-close-circle-outline'
                     "
                     :aria-pressed="finished.has(v.youtube_id)"
                     @click="toggleFinished(v)"
@@ -467,7 +467,7 @@ function open(v: Video) {
                   :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
                   :color="finished.has(v.youtube_id) ? 'success' : undefined"
                   :prepend-icon="
-                    finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+                    finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-close-circle-outline'
                   "
                   :aria-pressed="finished.has(v.youtube_id)"
                   @click="toggleFinished(v)"

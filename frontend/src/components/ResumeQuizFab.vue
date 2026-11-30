@@ -5,7 +5,7 @@ import { useRoute } from 'vue-router'
 import { getQuizMode } from '@/quiz-modes/registry'
 import { useProgressStore } from '@/stores/progress'
 
-/** Floating shortcut back to the unfinished quiz, shown on every page except the dashboard and interactive reviews. */
+/** Floating shortcut back to the unfinished quiz, shown on every page except the dashboard, interactive reviews and the video player. */
 const route = useRoute()
 const progress = useProgressStore()
 
@@ -18,6 +18,8 @@ const visible = computed(() => {
   if (route.path === '/admin' || route.path.startsWith('/admin/')) return false
   // Hidden while reading an interactive review, so it doesn't cover the content.
   if (route.name === 'review') return false
+  // Hidden while watching a video, so it doesn't cover the player.
+  if (route.name === 'videos' && route.query.v) return false
   // Already playing this quiz: the button would point at the current page.
   if (route.name === 'play' && Number(route.params.quizId) === quiz.quizId) return false
   return true

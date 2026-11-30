@@ -2286,10 +2286,14 @@ async fn db_videos_follow_content_rules() {
         None,
     )
     .await;
+    let used = used.json.as_array().unwrap();
+    assert_eq!(used[0]["name"], "English");
     assert_eq!(
-        used.json,
-        json!([{ "id": lang_id, "name": "Test Language", "video_count": 1 }])
+        used[0]["video_count"], 0,
+        "languages without videos are listed too"
     );
+    let test_lang = used.iter().find(|l| l["id"] == lang_id).unwrap();
+    assert_eq!(test_lang["video_count"], 1);
     let admin_filtered = send(
         &app,
         "GET",

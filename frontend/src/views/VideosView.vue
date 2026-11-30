@@ -22,9 +22,17 @@ const route = useRoute()
 const router = useRouter()
 const directVideo = ref<Video | null>(null)
 const directVideoError = ref<string | null>(null)
-/** Languages the subject's videos are in, and the one picked to filter by (0: all). */
+/** Every video language (with this subject's video count), and the one picked (0: all). */
 const languages = ref<VideoLanguage[]>([])
 const languageId = ref(0)
+const languageItems = computed(() => [
+  { title: 'All languages', value: 0 },
+  ...languages.value.map((l) => ({ title: `${l.name} (${l.video_count})`, value: l.id })),
+])
+/** Clearing the dropdown means all languages. */
+function pickLanguage(id: number | null) {
+  languageId.value = id ?? 0
+}
 
 const {
   data: subject,
@@ -245,22 +253,25 @@ function open(v: Video) {
 
     <!-- List -->
     <template v-else>
-      <SearchBar v-model="search" class="mb-3" label="Search videos" placeholder="Search videos…" />
-      <!-- Only worth showing when the subject has videos in more than one language. -->
-      <v-chip-group
-        v-if="languages.length > 1"
-        v-model="languageId"
-        mandatory
-        selected-class="text-ctp-accent"
-        class="mb-4"
-        aria-label="Filter by language"
-      >
-        <v-chip :value="0" variant="outlined" filter>All languages</v-chip>
-        <v-chip v-for="l in languages" :key="l.id" :value="l.id" variant="outlined" filter>
-          {{ l.name }}
-          <span class="ml-1 text-ctp-overlay1">{{ l.video_count }}</span>
-        </v-chip>
-      </v-chip-group>
+      <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center">
+        <SearchBar
+          v-model="search"
+          class="flex-1"
+          label="Search videos"
+          placeholder="Search videos…"
+        />
+        <v-autocomplete
+          v-if="languages.length"
+          :model-value="languageId"
+          :items="languageItems"
+          label="Language"
+          prepend-inner-icon="mdi-translate"
+          hide-details
+          auto-select-first
+          class="w-full sm:max-w-60"
+          @update:model-value="pickLanguage"
+        />
+      </div>
       <div
         v-if="videosLoading && videos.length === 0"
         class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"

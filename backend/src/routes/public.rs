@@ -339,17 +339,18 @@ struct VideoQuery {
     limit: Option<i64>,
 }
 
-/// Languages that the subject's published videos are in, with how many videos each.
+/// Every video language, with how many of the subject's published videos are in each (0 too),
+/// for the Videos page's language filter.
 async fn list_video_languages(
     State(state): State<AppState>,
     Path(p): Path<SubjectPath>,
 ) -> AppResult<Json<Vec<VideoLanguage>>> {
     let subject = find_subject(&state, Some(&p.slug), &p.subject).await?;
     let languages = sqlx::query_as(
-        "SELECT l.id, l.name, COUNT(*) AS video_count FROM video_languages l \
-         JOIN videos v ON v.language_id = l.id \
-         WHERE v.subject_id = ? AND v.is_published = TRUE \
-         GROUP BY l.id, l.name ORDER BY l.name",
+        "SELECT l.id, l.name, COUNT(v.id) AS video_count FROM video_languages l \
+         LEFT JOIN videos v ON v.language_id = l.id AND v.subject_id = ? \
+         AND v.is_published = TRUE \
+         GROUP BY l.id, l.name ORDER BY l.id",
     )
     .bind(subject.id)
     .fetch_all(&state.db)

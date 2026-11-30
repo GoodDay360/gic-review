@@ -192,7 +192,8 @@ async function save() {
     subject_id: videoForm.value.subject_id,
     title: videoForm.value.title.trim(),
     description: videoForm.value.description.trim() || null,
-    language_id: videoForm.value.language_id,
+    // Cleared field: English, the default.
+    language_id: videoForm.value.language_id || DEFAULT_LANGUAGE_ID,
     sort_order: Number(videoForm.value.sort_order) || 0,
     is_published: videoForm.value.is_published,
   }
@@ -317,12 +318,13 @@ async function confirmDelete() {
       :categories="categories"
     />
     <div class="flex flex-wrap items-center gap-3">
-      <v-select
+      <v-autocomplete
         v-model="languageFilter"
         :items="languageFilterItems"
         label="Language"
         prepend-inner-icon="mdi-translate"
         hide-details
+        auto-select-first
         class="w-full sm:max-w-xs"
       />
       <v-btn variant="tonal" prepend-icon="mdi-plus" @click="openAddLanguage">Add language</v-btn>
@@ -480,13 +482,14 @@ async function confirmDelete() {
           required
         />
         <div class="flex items-start gap-2">
-          <v-select
+          <v-autocomplete
             v-model="videoForm.language_id"
             :items="languages"
             item-title="name"
             item-value="id"
             label="Language"
             prepend-inner-icon="mdi-translate"
+            auto-select-first
             class="flex-1"
           />
           <v-btn

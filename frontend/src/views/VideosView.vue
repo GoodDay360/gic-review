@@ -251,7 +251,7 @@ function open(v: Video) {
       <SkeletonBlock v-else-if="!selected" class="aspect-video w-full" />
       <template v-else>
         <div
-          class="animate__animated animate__fadeIn aspect-video w-full overflow-hidden rounded-xl border border-ctp-surface0 bg-black"
+          class="animate__animated animate__fadeIn -mx-4 aspect-video overflow-hidden bg-black sm:mx-0 sm:w-full sm:rounded-xl sm:border sm:border-ctp-surface0"
         >
           <SkeletonBlock v-if="embedOk && !safeEmbed" class="h-full w-full" />
           <iframe
@@ -281,9 +281,12 @@ function open(v: Video) {
           />
         </div>
         <div class="mt-4 space-y-1">
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <h2 class="text-lg font-semibold text-ctp-text">{{ selected.title }}</h2>
+          <div class="flex items-start justify-between gap-3">
+            <h2 class="min-w-0 flex-1 text-base font-semibold break-words text-ctp-text sm:text-lg">
+              {{ selected.title }}
+            </h2>
             <v-btn
+              class="shrink-0"
               size="small"
               :variant="finished.has(selected.youtube_id) ? 'flat' : 'tonal'"
               :color="finished.has(selected.youtube_id) ? 'success' : undefined"
@@ -309,29 +312,34 @@ function open(v: Video) {
           <h3 class="mt-8 mb-3 text-sm font-semibold uppercase tracking-wide text-ctp-subtext0">
             More videos
           </h3>
-          <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <!-- Phones: compact rows (thumbnail beside the title); wider screens: a card grid. -->
+          <ul class="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
             <li v-for="v in upNext" :key="v.id">
-              <v-card hover class="card-lift flex h-full w-full flex-col overflow-hidden">
-                <button
-                  type="button"
-                  class="group flex w-full flex-1 flex-col text-left"
-                  @click="open(v)"
+              <v-card
+                hover
+                class="card-lift group relative flex h-full w-full gap-3 overflow-hidden p-2 sm:flex-col sm:gap-0 sm:p-0"
+              >
+                <div
+                  class="relative aspect-video w-36 shrink-0 self-start overflow-hidden rounded-lg bg-ctp-surface0 sm:w-full sm:rounded-none"
                 >
-                  <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
-                    <img
-                      :src="v.thumbnail_url"
-                      alt=""
-                      loading="lazy"
-                      class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    />
-                  </div>
-                  <span class="p-3 text-sm font-medium text-ctp-text group-hover:text-ctp-accent">
-                    {{ v.title }}
-                  </span>
-                </button>
-                <div class="px-3 pb-3">
+                  <img
+                    :src="v.thumbnail_url"
+                    alt=""
+                    loading="lazy"
+                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                </div>
+                <div class="flex min-w-0 flex-1 flex-col gap-2 sm:p-3">
+                  <!-- The ::after layer stretches this button over the whole card. -->
+                  <button
+                    type="button"
+                    class="text-left text-sm font-medium text-ctp-text after:absolute after:inset-0 group-hover:text-ctp-accent"
+                    @click="open(v)"
+                  >
+                    <span class="line-clamp-2 break-words">{{ v.title }}</span>
+                  </button>
                   <v-btn
-                    block
+                    class="relative z-10 mt-auto self-start sm:self-stretch"
                     size="small"
                     :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
                     :color="finished.has(v.youtube_id) ? 'success' : undefined"
@@ -428,29 +436,29 @@ function open(v: Video) {
                     />
                   </span>
                 </div>
-                <div class="flex flex-1 flex-col gap-1 p-4">
-                  <h3 class="font-semibold text-ctp-text group-hover:text-ctp-accent">
+                <div class="flex flex-1 flex-col gap-1 px-4 pt-3 pb-2 sm:pt-4">
+                  <h3 class="break-words font-semibold text-ctp-text group-hover:text-ctp-accent">
                     {{ v.title }}
                   </h3>
                   <p v-if="v.description" class="line-clamp-2 text-sm text-ctp-subtext0">
                     {{ v.description }}
                   </p>
-                  <p
-                    class="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-ctp-overlay1"
-                  >
-                    <span class="flex items-center gap-1">
-                      <v-icon icon="mdi-translate" size="14" /> {{ v.language_name }}
-                    </span>
-                    <span v-if="v.created_by_name" class="flex items-center gap-1">
-                      <v-icon icon="mdi-account-outline" size="14" /> Created by
-                      {{ v.created_by_name }}
-                    </span>
-                  </p>
                 </div>
               </button>
-              <div class="px-4 pb-4">
+              <div class="flex items-end justify-between gap-3 px-4 pb-3 sm:pb-4">
+                <p
+                  class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ctp-overlay1"
+                >
+                  <span class="flex items-center gap-1">
+                    <v-icon icon="mdi-translate" size="14" /> {{ v.language_name }}
+                  </span>
+                  <span v-if="v.created_by_name" class="flex min-w-0 items-center gap-1">
+                    <v-icon icon="mdi-account-outline" size="14" />
+                    <span class="truncate">Created by {{ v.created_by_name }}</span>
+                  </span>
+                </p>
                 <v-btn
-                  block
+                  class="shrink-0"
                   size="small"
                   :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
                   :color="finished.has(v.youtube_id) ? 'success' : undefined"

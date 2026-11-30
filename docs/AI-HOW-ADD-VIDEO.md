@@ -268,7 +268,9 @@ Cancels an unfinished upload. → `204`.
 
 ### #11 `PUT /admin/videos/{id}` (JSON)
 Any of `subject_id`, `title`, `description` (`""` clears it), `sort_order`, `is_published`.
-Only the given fields change. Changes stay on GIC Review; the YouTube title is not touched.
+Only the given fields change. For a video the site uploaded (`"uploaded_by_site": true`), a new
+`title` or `description` is also saved on YouTube; if YouTube refuses (`502 upstream_error`),
+nothing changes. A linked video changes on GIC Review only.
 
 ### #12 `DELETE /admin/videos/{id}`
 Owner only (`403 owner_only` for shared items). A video the site uploaded is **also deleted on

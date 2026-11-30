@@ -304,7 +304,8 @@ where
 // ---------- edit / delete ----------
 
 /// All fields optional; only the given ones change. An empty `description` clears it.
-/// Changes stay on this site (the YouTube title and description are not touched).
+/// For a video the site uploaded, a new title or description is also saved on YouTube
+/// (YouTube first: if it refuses, nothing changes here). Linked videos change on this site only.
 #[derive(Deserialize)]
 struct UpdateInput {
     subject_id: Option<i64>,
@@ -330,12 +331,30 @@ async fn update_video(
     }
     let title = match body.title {
         Some(t) => clean_title(&t)?,
-        None => existing.title,
+        None => existing.title.clone(),
     };
     let description = match body.description {
         Some(d) => clean_description(Some(d))?,
-        None => existing.description,
+        None => existing.description.clone(),
     };
+    if existing.uploaded_by_site && (title != existing.title || description != existing.description)
+    {
+        let found = state
+            .youtube
+            .update_details(
+                &existing.youtube_id,
+                &title,
+                description.as_deref().unwrap_or(""),
+            )
+            .await?;
+        if !found {
+            tracing::warn!(
+                video_id = id,
+                youtube_id = existing.youtube_id,
+                "video no longer exists on YouTube; updated it on this site only"
+            );
+        }
+    }
     sqlx::query(
         "UPDATE videos SET subject_id = ?, title = ?, description = ?, sort_order = ?, \
          is_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",

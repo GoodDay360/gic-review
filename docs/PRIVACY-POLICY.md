@@ -39,8 +39,9 @@ Staff accounts are created by an admin; there is no public sign-up. For each acc
 Videos on GIC Review are hosted on **YouTube**. GIC Review uses the **YouTube API Services**:
 
 - **Uploading and deleting videos.** When a manager uploads a video in the dashboard, our server
-  sends it to **the site's own YouTube channel** with the YouTube Data API, and deletes it there
-  when the manager deletes it on GIC Review. The site is authorised (OAuth) for that one channel
+  sends it to **the site's own YouTube channel** with the YouTube Data API, updates its title and
+  description there when the manager edits them, and deletes it there when the manager deletes it
+  on GIC Review. The site is authorised (OAuth) for that one channel
   only, by its operator. **We never ask students or staff to sign in with Google, and we never
   access anyone else's YouTube or Google account.**
 - **Data we keep from YouTube:** the video's id, its embed link and the title and description

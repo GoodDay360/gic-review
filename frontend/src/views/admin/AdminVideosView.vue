@@ -436,6 +436,17 @@ async function confirmDelete() {
           auto-grow
           maxlength="5000"
         />
+        <p
+          v-if="editing && editing !== 'new'"
+          class="-mt-2 flex items-start gap-1 text-xs text-ctp-subtext0"
+        >
+          <v-icon icon="mdi-youtube" size="14" class="mt-0.5" />
+          {{
+            editing.uploaded_by_site
+              ? 'A new title or description is also saved on YouTube.'
+              : 'Added by link: the title and description change on this site only, not on YouTube.'
+          }}
+        </p>
         <div class="grid grid-cols-2 items-center gap-3">
           <v-text-field v-model.number="videoForm.sort_order" label="Order" type="number" />
           <v-switch v-model="videoForm.is_published" label="Published" color="success" />

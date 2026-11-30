@@ -220,6 +220,63 @@ impl YouTube {
         }
     }
 
+    /// Change the title and description of a video on the channel. Reads the current
+    /// snippet first so its category, tags and language stay as they are. Returns `false`
+    /// when the video no longer exists on YouTube.
+    pub async fn update_details(
+        &self,
+        youtube_id: &str,
+        title: &str,
+        description: &str,
+    ) -> AppResult<bool> {
+        let token = self.access_token().await?;
+        let res = self
+            .http
+            .get(VIDEOS_URL)
+            .timeout(Duration::from_secs(30))
+            .query(&[("part", "snippet"), ("id", youtube_id)])
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| upstream(format!("could not reach YouTube: {e}")))?;
+        if !res.status().is_success() {
+            return Err(api_error(res).await);
+        }
+        let list: serde_json::Value = res
+            .json()
+            .await
+            .map_err(|e| upstream(format!("unexpected YouTube response: {e}")))?;
+        let Some(current) = list["items"].get(0).map(|item| &item["snippet"]) else {
+            return Ok(false);
+        };
+        // Only writable snippet fields; anything left out of an update is cleared by YouTube.
+        let mut snippet = json!({
+            "title": youtube_title(title),
+            "description": youtube_description(description),
+            "categoryId": current["categoryId"].as_str().unwrap_or(EDUCATION_CATEGORY),
+        });
+        for field in ["tags", "defaultLanguage"] {
+            if !current[field].is_null() {
+                snippet[field] = current[field].clone();
+            }
+        }
+        let res = self
+            .http
+            .put(VIDEOS_URL)
+            .timeout(Duration::from_secs(30))
+            .query(&[("part", "snippet")])
+            .bearer_auth(&token)
+            .json(&json!({ "id": youtube_id, "snippet": snippet }))
+            .send()
+            .await
+            .map_err(|e| upstream(format!("could not reach YouTube: {e}")))?;
+        match res.status() {
+            s if s.is_success() => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            _ => Err(api_error(res).await),
+        }
+    }
+
     /// Delete a video from the channel. A video that is already gone counts as deleted.
     pub async fn delete(&self, youtube_id: &str) -> AppResult<()> {
         let token = self.access_token().await?;

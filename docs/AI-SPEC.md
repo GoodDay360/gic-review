@@ -134,7 +134,7 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Images uploaded in an editor session that end up unused are deleted again
 - ✅ Preview of a question exactly as students see it, in QCM and Flashcard mode
 - ✅ Interactive reviews (manager): upload `.html`, set title/slug/order/published, replace (same URL), delete
-- ✅ Videos (manager, Dashboard → Videos): many per subject. **Upload file**: the backend sends it to the site's YouTube channel (YouTube Data API v3, one channel for everyone, `YOUTUBE_*` env) through a resumable session, chunk by chunk: the browser sends 4 MiB pieces and the backend streams each one to YouTube without buffering (no RAM/disk for the file, any size up to 256 GB, resumes after a failed piece, progress bar, cancel). **YouTube link**: add an existing public/unlisted video (checked via oEmbed, title taken from YouTube when empty). Edit title/description/subject/order/published (site only), publish toggle, delete (site-uploaded videos are deleted on YouTube too, optional "keep on YouTube"). Same ownership/sharing rules as quizzes and reviews
+- ✅ Videos (manager, Dashboard → Videos): many per subject. **Upload file**: the backend sends it to the site's YouTube channel (YouTube Data API v3, one channel for everyone, `YOUTUBE_*` env) through a resumable session, chunk by chunk: the browser sends 4 MiB pieces and the backend streams each one to YouTube without buffering (no RAM/disk for the file, any size up to 256 GB, resumes after a failed piece, progress bar, cancel). **YouTube link**: add an existing public/unlisted video (checked via oEmbed, title taken from YouTube when empty). Edit title/description/subject/order/published (a new title/description of a site-uploaded video is also saved on YouTube: `videos.list` + `videos.update` keeping its category, tags and language, 51 quota units; linked videos change on the site only), publish toggle, delete (site-uploaded videos are deleted on YouTube too, optional "keep on YouTube"). Same ownership/sharing rules as quizzes and reviews
 - ✅ Bulk import (manager): paste or upload JSON, "Load HCI sample"
 - ✅ External API guides for AI clients without code access (`AI-HOW-ADD-QUIZ.md`, `AI-HOW-ADD-INTERACTIVE-REVIEW.md`, `AI-HOW-ADD-VIDEO.md`: self-contained; quick start, numbered endpoint list, step-by-step PDF recipe with curl, per-endpoint details, full schema/template, errors; every documented call verified against the live API) and a developer guide `DEV-ADD-QUIZ-MODE.md`
 - ✅ Manager API key page: create one key (shown once with copy button and curl examples), choose permissions and expiry, last-used time, regenerate, revoke
@@ -297,7 +297,9 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
 - Video uploads need an audited YouTube API project, otherwise YouTube makes them private (not
   embeddable); see "Videos: YouTube setup". The daily YouTube quota allows about 6 uploads for
   everyone together.
-- Editing a video's title or description only changes it on this site, not on YouTube.
+- Editing a **linked** video's title or description only changes it on this site (it isn't on the
+  site's channel). Changing a site-uploaded video's title or description on YouTube Studio is not
+  copied back to the site.
 - A subject with videos can't be deleted (409) until its videos are deleted or moved, like with
   quizzes and reviews.
 
@@ -305,6 +307,7 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
 
 ## Changelog
 
+- 2026-11-30: Editing the title or description of a video the site uploaded also updates it on YouTube (YouTube first; if it refuses, nothing changes). The edit form says whether the change reaches YouTube.
 - 2026-11-30: **Videos.** Subjects get a third activity, Video, next to Interactive Review and Quiz, with any number of videos per subject. Videos are hosted on YouTube and embedded (`youtube-nocookie.com`). Managers upload a file in Dashboard → Videos (the backend uploads it to the site's channel through the YouTube Data API v3, with `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` / `YOUTUBE_PRIVACY_STATUS`) or paste an existing YouTube link. Uploads are chunked: 4 MiB pieces streamed straight through to YouTube, so a 512 MB server handles files of any size. Deleting a site-uploaded video also deletes it on YouTube. New API key scope `videos:write`, `video_count` on subjects, public `GET …/videos`, admin `/admin/videos…` endpoints, new error codes `upstream_error` (502) and `not_configured` (503). Migration `20261130000001_videos`. New guide `docs/AI-HOW-ADD-VIDEO.md`; YouTube setup in this file.
 
 - 2026-11-25: **Images embedded in interactive reviews are no longer deleted by the orphan cleanup.** Their keys only lived inside the review HTML, so the cleanup saw them as unreferenced. Creating or replacing a review's HTML now scans it for uploaded-image keys (full URLs or bare keys) and records them in the new `review_images` table, which the cleanup and `DELETE /admin/uploads/image` treat as references. Existing reviews are scanned (HTML read from R2) at the start of the next cleanup run, before anything is deleted (`interactive_reviews.images_indexed`). Migration `20261125000002_review_images`. Deleting a review leaves its images to the next cleanup.

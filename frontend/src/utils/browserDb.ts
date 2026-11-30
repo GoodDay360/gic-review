@@ -16,6 +16,11 @@ interface GicReviewDb extends DBSchema {
     value: { youtubeId: string; seconds: number; savedAt: number }
     indexes: { savedAt: number }
   }
+  'finished-videos': {
+    key: string
+    value: { youtubeId: string; savedAt: number }
+    indexes: { savedAt: number }
+  }
 }
 
 type Store = StoreNames<GicReviewDb>
@@ -25,7 +30,7 @@ type StoredKey<S extends Store> = GicReviewDb[S]['key']
 let databasePromise: Promise<IDBPDatabase<GicReviewDb>> | undefined
 
 function openDatabase(): Promise<IDBPDatabase<GicReviewDb>> {
-  databasePromise ??= openDB<GicReviewDb>('gic-review', 2, {
+  databasePromise ??= openDB<GicReviewDb>('gic-review', 3, {
     upgrade(database, oldVersion) {
       if (oldVersion < 1) {
         database
@@ -35,6 +40,11 @@ function openDatabase(): Promise<IDBPDatabase<GicReviewDb>> {
       if (oldVersion < 2) {
         database
           .createObjectStore('video-positions', { keyPath: 'youtubeId' })
+          .createIndex('savedAt', 'savedAt')
+      }
+      if (oldVersion < 3) {
+        database
+          .createObjectStore('finished-videos', { keyPath: 'youtubeId' })
           .createIndex('savedAt', 'savedAt')
       }
     },
@@ -58,6 +68,17 @@ export async function getRecord<S extends Store>(
   key: StoredKey<S>,
 ): Promise<StoredValue<S> | undefined> {
   return (await openDatabase()).get(store, key)
+}
+
+/** The records for `keys` that exist, read in one transaction. */
+export async function getRecords<S extends Store>(
+  store: S,
+  keys: StoredKey<S>[],
+): Promise<StoredValue<S>[]> {
+  const tx = (await openDatabase()).transaction(store, 'readonly')
+  const found = await Promise.all(keys.map((key) => tx.store.get(key)))
+  await tx.done
+  return found.filter((record) => record !== undefined) as StoredValue<S>[]
 }
 
 /**

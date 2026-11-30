@@ -11,3 +11,6 @@ export const MAX_SAVED_RESULTS =
 
 /** Most video positions saved in this browser; the oldest is replaced at the limit. */
 export const MAX_SAVED_VIDEO_POSITIONS = 100_000
+
+/** Most videos marked finished in this browser; the oldest mark is replaced at the limit. */
+export const MAX_FINISHED_VIDEOS = 100_000

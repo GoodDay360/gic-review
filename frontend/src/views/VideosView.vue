@@ -15,6 +15,7 @@ import SkeletonBlock from '@/components/SkeletonBlock.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useInfiniteSearch } from '@/composables/useInfiniteSearch'
 import { useVideoResume } from '@/composables/videoResume'
+import { getFinishedVideos, setVideoFinished } from '@/utils/finishedVideos'
 import { subjectApiPath } from '@/utils/subjectPaths'
 import { getVideoPosition } from '@/utils/videoPositions'
 
@@ -169,6 +170,34 @@ useVideoResume(
 /** Other videos of the subject, shown under the player. */
 const upNext = computed(() => videos.value.filter((v) => v.id !== selected.value?.id))
 
+/** YouTube ids marked finished (this browser only), read for each video as it loads. */
+const finished = ref(new Set<string>())
+const checkedFinished = new Set<string>()
+watch(
+  () =>
+    [...videos.value, ...(directVideo.value ? [directVideo.value] : [])].map((v) => v.youtube_id),
+  async (ids) => {
+    const unchecked = [...new Set(ids)].filter((id) => !checkedFinished.has(id))
+    if (!unchecked.length) return
+    unchecked.forEach((id) => checkedFinished.add(id))
+    const marked = await getFinishedVideos(unchecked)
+    if (marked.size) finished.value = new Set([...finished.value, ...marked])
+  },
+  { immediate: true },
+)
+const finishError = ref(false)
+async function toggleFinished(v: Video) {
+  const mark = !finished.value.has(v.youtube_id)
+  if (!(await setVideoFinished(v.youtube_id, mark))) {
+    finishError.value = true
+    return
+  }
+  const next = new Set(finished.value)
+  if (mark) next.add(v.youtube_id)
+  else next.delete(v.youtube_id)
+  finished.value = next
+}
+
 function open(v: Video) {
   router.push({ query: { v: String(v.id) } })
 }
@@ -252,7 +281,20 @@ function open(v: Video) {
           />
         </div>
         <div class="mt-4 space-y-1">
-          <h2 class="text-lg font-semibold text-ctp-text">{{ selected.title }}</h2>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <h2 class="text-lg font-semibold text-ctp-text">{{ selected.title }}</h2>
+            <v-btn
+              size="small"
+              :variant="finished.has(selected.youtube_id) ? 'flat' : 'tonal'"
+              :color="finished.has(selected.youtube_id) ? 'success' : undefined"
+              :prepend-icon="
+                finished.has(selected.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+              "
+              :aria-pressed="finished.has(selected.youtube_id)"
+              @click="toggleFinished(selected)"
+              >Finished</v-btn
+            >
+          </div>
           <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ctp-overlay1">
             <span class="flex items-center gap-1">
               <v-icon icon="mdi-translate" size="14" /> {{ selected.language_name }}
@@ -269,24 +311,44 @@ function open(v: Video) {
           </h3>
           <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <li v-for="v in upNext" :key="v.id">
-              <v-card
-                tag="button"
-                type="button"
-                hover
-                class="card-lift group flex w-full flex-col overflow-hidden text-left"
-                @click="open(v)"
-              >
-                <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
-                  <img
-                    :src="v.thumbnail_url"
-                    alt=""
-                    loading="lazy"
-                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
+              <v-card hover class="card-lift flex h-full w-full flex-col overflow-hidden">
+                <button
+                  type="button"
+                  class="group flex w-full flex-1 flex-col text-left"
+                  @click="open(v)"
+                >
+                  <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
+                    <img
+                      :src="v.thumbnail_url"
+                      alt=""
+                      loading="lazy"
+                      class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                    <span
+                      v-if="finished.has(v.youtube_id)"
+                      class="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white"
+                    >
+                      <v-icon icon="mdi-check-circle" size="14" color="success" /> Finished
+                    </span>
+                  </div>
+                  <span class="p-3 text-sm font-medium text-ctp-text group-hover:text-ctp-accent">
+                    {{ v.title }}
+                  </span>
+                </button>
+                <div class="px-3 pb-3">
+                  <v-btn
+                    block
+                    size="small"
+                    :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
+                    :color="finished.has(v.youtube_id) ? 'success' : undefined"
+                    :prepend-icon="
+                      finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+                    "
+                    :aria-pressed="finished.has(v.youtube_id)"
+                    @click="toggleFinished(v)"
+                    >Finished</v-btn
+                  >
                 </div>
-                <span class="p-3 text-sm font-medium text-ctp-text group-hover:text-ctp-accent">
-                  {{ v.title }}
-                </span>
               </v-card>
             </li>
           </ul>
@@ -349,48 +411,68 @@ function open(v: Video) {
             data-aos="fade-up"
             :data-aos-delay="(i % 3) * 70"
           >
-            <v-card
-              tag="button"
-              type="button"
-              hover
-              class="card-lift group flex h-full w-full flex-col overflow-hidden text-left"
-              @click="open(v)"
-            >
-              <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
-                <img
-                  :src="v.thumbnail_url"
-                  alt=""
-                  loading="lazy"
-                  class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                />
-                <span
-                  class="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/25"
-                >
-                  <v-icon
-                    icon="mdi-play-circle"
-                    size="52"
-                    class="text-white opacity-80 drop-shadow transition-transform group-hover:scale-110"
+            <v-card hover class="card-lift flex h-full w-full flex-col overflow-hidden">
+              <button
+                type="button"
+                class="group flex w-full flex-1 flex-col text-left"
+                @click="open(v)"
+              >
+                <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
+                  <img
+                    :src="v.thumbnail_url"
+                    alt=""
+                    loading="lazy"
+                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                   />
-                </span>
-              </div>
-              <div class="flex flex-1 flex-col gap-1 p-4">
-                <h3 class="font-semibold text-ctp-text group-hover:text-ctp-accent">
-                  {{ v.title }}
-                </h3>
-                <p v-if="v.description" class="line-clamp-2 text-sm text-ctp-subtext0">
-                  {{ v.description }}
-                </p>
-                <p
-                  class="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-ctp-overlay1"
+                  <span
+                    class="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/25"
+                  >
+                    <v-icon
+                      icon="mdi-play-circle"
+                      size="52"
+                      class="text-white opacity-80 drop-shadow transition-transform group-hover:scale-110"
+                    />
+                  </span>
+                  <span
+                    v-if="finished.has(v.youtube_id)"
+                    class="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white"
+                  >
+                    <v-icon icon="mdi-check-circle" size="14" color="success" /> Finished
+                  </span>
+                </div>
+                <div class="flex flex-1 flex-col gap-1 p-4">
+                  <h3 class="font-semibold text-ctp-text group-hover:text-ctp-accent">
+                    {{ v.title }}
+                  </h3>
+                  <p v-if="v.description" class="line-clamp-2 text-sm text-ctp-subtext0">
+                    {{ v.description }}
+                  </p>
+                  <p
+                    class="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-ctp-overlay1"
+                  >
+                    <span class="flex items-center gap-1">
+                      <v-icon icon="mdi-translate" size="14" /> {{ v.language_name }}
+                    </span>
+                    <span v-if="v.created_by_name" class="flex items-center gap-1">
+                      <v-icon icon="mdi-account-outline" size="14" /> Created by
+                      {{ v.created_by_name }}
+                    </span>
+                  </p>
+                </div>
+              </button>
+              <div class="px-4 pb-4">
+                <v-btn
+                  block
+                  size="small"
+                  :variant="finished.has(v.youtube_id) ? 'flat' : 'tonal'"
+                  :color="finished.has(v.youtube_id) ? 'success' : undefined"
+                  :prepend-icon="
+                    finished.has(v.youtube_id) ? 'mdi-check-circle' : 'mdi-check-circle-outline'
+                  "
+                  :aria-pressed="finished.has(v.youtube_id)"
+                  @click="toggleFinished(v)"
+                  >Finished</v-btn
                 >
-                  <span class="flex items-center gap-1">
-                    <v-icon icon="mdi-translate" size="14" /> {{ v.language_name }}
-                  </span>
-                  <span v-if="v.created_by_name" class="flex items-center gap-1">
-                    <v-icon icon="mdi-account-outline" size="14" /> Created by
-                    {{ v.created_by_name }}
-                  </span>
-                </p>
               </div>
             </v-card>
           </li>
@@ -403,5 +485,8 @@ function open(v: Video) {
         />
       </template>
     </template>
+    <v-snackbar v-model="finishError" color="error" timeout="4000">
+      Couldn't save: this browser's storage is unavailable.
+    </v-snackbar>
   </div>
 </template>

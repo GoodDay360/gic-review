@@ -94,6 +94,8 @@ Option 1: upload these video files (on my computer):
 
 - Give each video a short description of what it covers.
 - Ignore lines starting with #.
+- Video should be easy to understand for beginner.
+- Video should have animation, and visual that easy to understand.
 - If file uploads aren't available on the server, stop and tell me instead of guessing.
 - Keep everything unpublished (draft). I will check and publish them myself. (if it is already public, no need to change it to draft).
 - When you are done, tell me the video IDs and titles.

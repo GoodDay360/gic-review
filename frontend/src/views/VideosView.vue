@@ -14,7 +14,9 @@ import SearchBar from '@/components/SearchBar.vue'
 import SkeletonBlock from '@/components/SkeletonBlock.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useInfiniteSearch } from '@/composables/useInfiniteSearch'
+import { useVideoResume } from '@/composables/videoResume'
 import { subjectApiPath } from '@/utils/subjectPaths'
+import { getVideoPosition } from '@/utils/videoPositions'
 
 const props = defineProps<{ categorySlug: string; subjectSlug: string }>()
 const apiPath = computed(() => subjectApiPath(props.categorySlug, props.subjectSlug))
@@ -109,21 +111,60 @@ watch(
   { immediate: true },
 )
 
+const selectedYoutubeId = computed(() => selected.value?.youtube_id ?? null)
+const selectedEmbedUrl = computed(() => selected.value?.embed_url ?? null)
+
+/** Where to start the selected video (its saved position), once read from IndexedDB. */
+const resume = ref<{ youtubeId: string; seconds: number } | null>(null)
+watch(
+  selectedYoutubeId,
+  async (youtubeId) => {
+    resume.value = null
+    if (!youtubeId) return
+    const seconds = await getVideoPosition(youtubeId)
+    if (selectedYoutubeId.value === youtubeId) resume.value = { youtubeId, seconds }
+  },
+  { immediate: true },
+)
+
 /** Only YouTube embed URLs go into the iframe. */
-const safeEmbed = computed(() => {
-  const url = selected.value?.embed_url
-  if (!url) return null
+const embedOk = computed(() => {
+  const url = selectedEmbedUrl.value
+  if (!url) return false
   try {
     const u = new URL(url)
-    const ok =
+    return (
       u.protocol === 'https:' &&
       ['www.youtube-nocookie.com', 'www.youtube.com'].includes(u.hostname) &&
       u.pathname.startsWith('/embed/')
-    return ok ? `${url}?rel=0&modestbranding=1` : null
+    )
   } catch {
-    return null
+    return false
   }
 })
+/**
+ * The iframe URL, built from strings alone (not the video object), so a reload of the list
+ * mid-video doesn't rebuild it and restart the player. Null until the start is known.
+ */
+const safeEmbed = computed(() => {
+  if (!embedOk.value || resume.value?.youtubeId !== selectedYoutubeId.value) return null
+  // enablejsapi lets the page read the position, to resume there next time.
+  const params = new URLSearchParams({
+    rel: '0',
+    modestbranding: '1',
+    enablejsapi: '1',
+    origin: window.location.origin,
+  })
+  if (resume.value.seconds) params.set('start', String(resume.value.seconds))
+  return `${selectedEmbedUrl.value}?${params}`
+})
+
+/** Remember where the viewer stopped (this browser only). */
+const playerFrame = ref<HTMLIFrameElement | null>(null)
+useVideoResume(
+  playerFrame,
+  computed(() => (safeEmbed.value ? selectedYoutubeId.value : null)),
+)
 
 /** Other videos of the subject, shown under the player. */
 const upNext = computed(() => videos.value.filter((v) => v.id !== selected.value?.id))
@@ -183,8 +224,10 @@ function open(v: Video) {
         <div
           class="animate__animated animate__fadeIn aspect-video w-full overflow-hidden rounded-xl border border-ctp-surface0 bg-black"
         >
+          <SkeletonBlock v-if="embedOk && !safeEmbed" class="h-full w-full" />
           <iframe
-            v-if="safeEmbed"
+            v-else-if="safeEmbed"
+            ref="playerFrame"
             :key="safeEmbed"
             :src="safeEmbed"
             :title="selected.title"

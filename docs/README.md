@@ -60,8 +60,15 @@ reports a timeout on its first request, tell it to simply try again.
 ## Prompt template: videos
 
 Videos are separate from quizzes and reviews: use this prompt on its own, with a key that has
-`videos:write`. The AI either uploads your video files (the server sends them to the site's
-YouTube channel) or adds videos that are already on YouTube by their link.
+`videos:write`. There are **two options**; you can use one or both:
+
+- **Option 1: upload video files** (the usual way). The AI uploads your files; the site puts
+  them on its YouTube channel and creates the video page by itself.
+- **Option 2 (optional): add a video that is already on YouTube** by its link, for example a
+  video from another channel, or one you uploaded in YouTube Studio. Nothing is uploaded.
+
+In the template, Option 2 is commented out (lines starting with `#`). To use it, remove the `#`;
+to skip Option 1, delete its lines.
 
 Video files are large, so for uploads use an AI that can read files on your computer and run
 code (for example Claude Code or another coding agent), and give it the file paths. A normal
@@ -78,21 +85,21 @@ Add these videos to the subject in GIC Review.
 Follow the instructions from:
 https://github.com/GoodDay360/gic-review/blob/main/docs/AI-HOW-ADD-VIDEO.md
 
-Videos to upload (files on my computer):
+Option 1: upload these video files (on my computer):
 - /path/to/lecture-1.mp4 → title: <title>
 - /path/to/lecture-2.mp4 → title: <title>
 
-Videos already on YouTube (add by link):
-- https://www.youtube.com/watch?v=<id> → title: <title, or leave empty to use the YouTube title>
+# Option 2 (optional): add these videos that are already on YouTube, by link (no upload):
+# - https://www.youtube.com/watch?v=<id> → title: <title, or leave empty to use the YouTube title>
 
 - Give each video a short description of what it covers.
-- Order them as listed (sort_order 1, 2, 3, …).
+- Ignore lines starting with #.
 - If file uploads aren't available on the server, stop and tell me instead of guessing.
-- Keep everything unpublished (draft). I will check and publish them myself.
+- Keep everything unpublished (draft). I will check and publish them myself. (if it is already public, no need to change it to draft).
 - When you are done, tell me the video IDs and titles.
 ```
 
-Delete the list you don't need. YouTube may take a few minutes to process a new upload before
+YouTube may take a few minutes to process a new upload before
 it plays; that's normal. All managers share a daily YouTube upload limit (about 6 uploads a
 day). Adding videos by link doesn't count towards it.
 

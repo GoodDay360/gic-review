@@ -313,8 +313,8 @@ function open(v: Video) {
             More videos
           </h3>
           <!-- Phones: compact rows (thumbnail beside the title); wider screens: a card grid. -->
-          <ul class="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
-            <li v-for="v in upNext" :key="v.id">
+          <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
+            <li v-for="v in upNext" :key="v.id" class="min-w-0">
               <v-card
                 hover
                 class="card-lift group relative flex h-full w-full gap-3 overflow-hidden p-2 sm:flex-col sm:gap-0 sm:p-0"
@@ -381,7 +381,7 @@ function open(v: Video) {
       </div>
       <div
         v-if="videosLoading && videos.length === 0"
-        class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
       >
         <SkeletonBlock v-for="i in 3" :key="i" class="aspect-video" />
       </div>
@@ -406,8 +406,9 @@ function open(v: Video) {
         icon="mdi-play-circle-outline"
       />
       <template v-else>
-        <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <ul class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <li
+            class="min-w-0"
             v-for="(v, i) in videos"
             :key="v.id"
             data-aos="fade-up"

@@ -324,12 +324,6 @@ function open(v: Video) {
                       loading="lazy"
                       class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                     />
-                    <span
-                      v-if="finished.has(v.youtube_id)"
-                      class="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white"
-                    >
-                      <v-icon icon="mdi-check-circle" size="14" color="success" /> Finished
-                    </span>
                   </div>
                   <span class="p-3 text-sm font-medium text-ctp-text group-hover:text-ctp-accent">
                     {{ v.title }}
@@ -432,12 +426,6 @@ function open(v: Video) {
                       size="52"
                       class="text-white opacity-80 drop-shadow transition-transform group-hover:scale-110"
                     />
-                  </span>
-                  <span
-                    v-if="finished.has(v.youtube_id)"
-                    class="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white"
-                  >
-                    <v-icon icon="mdi-check-circle" size="14" color="success" /> Finished
                   </span>
                 </div>
                 <div class="flex flex-1 flex-col gap-1 p-4">

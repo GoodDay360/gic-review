@@ -4,6 +4,7 @@ import { onMounted } from 'vue'
 import AppHeader from '@/components/AppHeader.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import ResumeQuizFab from '@/components/ResumeQuizFab.vue'
+import ServerWakeBanner from '@/components/ServerWakeBanner.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -44,5 +45,6 @@ onMounted(() => useAuthStore().fetchMe())
     </v-main>
     <ImageLightbox />
     <ToastHost />
+    <ServerWakeBanner />
   </v-app>
 </template>

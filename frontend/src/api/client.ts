@@ -1,3 +1,4 @@
+import { trackRequest } from '@/composables/serverWake'
 import { API_BASE_URL } from '@/config'
 
 /** Error thrown for any non-2xx API response (`{ error: { code, message } }`). */
@@ -39,6 +40,7 @@ export async function request<T>(
   }
 
   let res: Response
+  const done = trackRequest()
   try {
     res = await fetch(`${API_BASE_URL}${path}`, {
       method,
@@ -49,8 +51,10 @@ export async function request<T>(
       ...init,
     })
   } catch {
+    done()
     throw new ApiError(0, 'network_error', 'Cannot reach the server. Check your connection.')
   }
+  done()
 
   const text = await res.text()
   if (!res.ok) throw await toApiError(res.status, text)

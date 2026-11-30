@@ -37,6 +37,8 @@ const STAFF_ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/api/admin/videos/uploads"),
     ("PUT", "/api/admin/videos/uploads/x"),
     ("DELETE", "/api/admin/videos/1"),
+    ("GET", "/api/admin/video-languages"),
+    ("POST", "/api/admin/video-languages"),
     ("GET", "/api/admin/users"),
     ("POST", "/api/admin/users"),
     ("PATCH", "/api/admin/users/2"),
@@ -97,6 +99,7 @@ const SESSION_ONLY_ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/api/admin/api-keys"),
     ("GET", "/api/admin/api-keys/mine"),
     ("DELETE", "/api/admin/api-keys/1"),
+    ("POST", "/api/admin/video-languages"),
 ];
 
 #[tokio::test]
@@ -2203,6 +2206,99 @@ async fn db_videos_follow_content_rules() {
     let allowed = send_key(&app, "GET", "/api/admin/videos", &videos_key, None).await;
     assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.json);
     assert_eq!(allowed.json.as_array().unwrap().len(), 1);
+
+    // Languages: a video added without one (like videos from before languages) is English.
+    assert_eq!(items[0]["language_name"], "English");
+    let langs = send_key(&app, "GET", "/api/admin/video-languages", &videos_key, None).await;
+    let names: Vec<&str> = langs
+        .json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(&names[..2], ["English", "Khmer"]);
+    // Only a signed-in person adds languages, not an API key; names are unique (any case).
+    let by_key = send_key(
+        &app,
+        "POST",
+        "/api/admin/video-languages",
+        &videos_key,
+        Some(json!({ "name": "French" })),
+    )
+    .await;
+    assert_eq!(by_key.status, StatusCode::FORBIDDEN);
+    let dup = send(
+        &app,
+        "POST",
+        "/api/admin/video-languages",
+        Some(&owner),
+        Some(json!({ "name": "  khmer " })),
+    )
+    .await;
+    assert_eq!(dup.status, StatusCode::CONFLICT, "{:?}", dup.json);
+    let created = send(
+        &app,
+        "POST",
+        "/api/admin/video-languages",
+        Some(&owner),
+        Some(json!({ "name": "  Test   Language " })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.json);
+    assert_eq!(created.json["name"], "Test Language");
+    let lang_id = created.json["id"].as_i64().unwrap();
+    let bad_lang = send_key(
+        &app,
+        "PUT",
+        &format!("/api/admin/videos/{video_id}"),
+        &videos_key,
+        Some(json!({ "language_id": 999_999 })),
+    )
+    .await;
+    assert_eq!(bad_lang.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let moved = send_key(
+        &app,
+        "PUT",
+        &format!("/api/admin/videos/{video_id}"),
+        &videos_key,
+        Some(json!({ "language_id": lang_id })),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.json);
+    assert_eq!(moved.json["language_name"], "Test Language");
+    let in_lang = send(
+        &app,
+        "GET",
+        &format!("{public}?language_id={lang_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(in_lang.json["items"].as_array().unwrap().len(), 1);
+    let in_english = send(&app, "GET", &format!("{public}?language_id=1"), None, None).await;
+    assert_eq!(in_english.json["items"].as_array().unwrap().len(), 0);
+    let used = send(
+        &app,
+        "GET",
+        "/api/categories/category-vid/subjects/subject-vid/video-languages",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        used.json,
+        json!([{ "id": lang_id, "name": "Test Language", "video_count": 1 }])
+    );
+    let admin_filtered = send(
+        &app,
+        "GET",
+        &format!("/api/admin/videos?language_id=1"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(admin_filtered.json["items"].as_array().unwrap().len(), 0);
 
     // A subject with videos can't be deleted; a linked video is deleted without YouTube.
     let blocked = send(

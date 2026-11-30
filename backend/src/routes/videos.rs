@@ -8,6 +8,9 @@
 //!   video. Deleting such a video also deletes it on YouTube.
 //! - **Link**: `POST /admin/videos` with an existing public/unlisted `youtube_url`.
 //!
+//! Each video has a language (`GET /admin/video-languages`; English when none is given).
+//! Managers add languages from the dashboard (`POST /admin/video-languages`, not with API keys).
+//!
 //! Access rules are the same as for quizzes and reviews (see `access`).
 
 use axum::{
@@ -23,11 +26,14 @@ use sqlx::{MySql, QueryBuilder};
 
 use crate::{
     access::{self, AccessInfo, Actor, Content},
-    auth::{AuthUser, RequireEditor, VideoManager},
+    auth::{AuthUser, RequireEditor, RequireEditorSession, VideoManager},
     cache::KeepCache,
     error::{AppError, AppResult},
     extract::AppJson,
-    models::{AdminListQuery, Page, VideoDto, VideoRow, video_columns},
+    models::{
+        AdminListQuery, DEFAULT_VIDEO_LANGUAGE_ID, Page, VideoDto, VideoLanguage, VideoRow,
+        video_columns,
+    },
     state::AppState,
     youtube::{self, CHUNK_SIZE, MAX_VIDEO_BYTES, Progress},
 };
@@ -36,6 +42,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/admin/videos", get(list_videos).post(link_video))
         .route("/admin/videos/config", get(video_config))
+        .route(
+            "/admin/video-languages",
+            get(list_languages).post(create_language),
+        )
         .route("/admin/videos/uploads", post(start_upload))
         .route(
             "/admin/videos/uploads/{id}",
@@ -109,6 +119,20 @@ fn clean_description(description: Option<String>) -> AppResult<Option<String>> {
     Ok(description)
 }
 
+/// The given language (it must exist), or English.
+async fn check_language(state: &AppState, language_id: Option<i64>) -> AppResult<i64> {
+    let Some(id) = language_id else {
+        return Ok(DEFAULT_VIDEO_LANGUAGE_ID);
+    };
+    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM video_languages WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    exists
+        .map(|(id,)| id)
+        .ok_or_else(|| AppError::Validation("language_id: language not found".into()))
+}
+
 async fn check_subject(state: &AppState, actor: Actor, subject_id: i64) -> AppResult<()> {
     let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM subjects WHERE id = ?")
         .bind(subject_id)
@@ -147,6 +171,11 @@ async fn list_videos(
             .push(" AND videos.subject_id IN (SELECT id FROM subjects WHERE category_id = ")
             .push_bind(category_id)
             .push(")");
+    }
+    if let Some(language_id) = q.language_id {
+        query
+            .push(" AND videos.language_id = ")
+            .push_bind(language_id);
     }
     if let Some(search) = page.search() {
         let pattern = format!("%{search}%");
@@ -220,6 +249,68 @@ async fn video_config(
     })
 }
 
+// ---------- languages ----------
+
+/// All languages, with how many videos (published or not) are in each.
+async fn list_languages(
+    RequireEditor(_, _): VideoManager,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<VideoLanguage>>> {
+    Ok(Json(all_languages(&state).await?))
+}
+
+async fn all_languages(state: &AppState) -> AppResult<Vec<VideoLanguage>> {
+    Ok(sqlx::query_as(
+        "SELECT l.id, l.name, (SELECT COUNT(*) FROM videos v WHERE v.language_id = l.id) \
+         AS video_count FROM video_languages l ORDER BY l.id",
+    )
+    .fetch_all(&state.db)
+    .await?)
+}
+
+#[derive(Deserialize)]
+struct LanguageInput {
+    name: String,
+}
+
+/// Add a language. Dashboard only (a signed-in manager or admin, not an API key).
+async fn create_language(
+    RequireEditorSession(user): RequireEditorSession,
+    State(state): State<AppState>,
+    AppJson(body): AppJson<LanguageInput>,
+) -> AppResult<(StatusCode, Json<VideoLanguage>)> {
+    let name = body.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 50 {
+        return Err(AppError::Validation(
+            "name: is required (max 50 characters)".into(),
+        ));
+    }
+    // The column's collation ignores case, so "khmer" matches "Khmer".
+    let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM video_languages WHERE name = ?")
+        .bind(&name)
+        .fetch_optional(&state.db)
+        .await?;
+    if existing.is_some() {
+        return Err(AppError::Conflict(format!(
+            "the language {name} already exists"
+        )));
+    }
+    let id = sqlx::query("INSERT INTO video_languages (name, created_by) VALUES (?, ?)")
+        .bind(&name)
+        .bind(user.id)
+        .execute(&state.db)
+        .await?
+        .last_insert_id() as i64;
+    Ok((
+        StatusCode::CREATED,
+        Json(VideoLanguage {
+            id,
+            name,
+            video_count: 0,
+        }),
+    ))
+}
+
 // ---------- link an existing YouTube video ----------
 
 #[derive(Deserialize)]
@@ -230,6 +321,8 @@ struct LinkInput {
     /// Defaults to the video's YouTube title.
     title: Option<String>,
     description: Option<String>,
+    /// Defaults to English.
+    language_id: Option<i64>,
     sort_order: Option<i32>,
     is_published: Option<bool>,
 }
@@ -244,6 +337,7 @@ async fn link_video(
         .ok_or_else(|| AppError::Validation("youtube_url: not a YouTube video link".into()))?;
     let description = clean_description(body.description)?;
     let given_title = body.title.as_deref().map(clean_title).transpose()?;
+    let language_id = check_language(&state, body.language_id).await?;
     check_subject(&state, actor, body.subject_id).await?;
     // Also confirms the video exists and can be embedded.
     let youtube_title = youtube::oembed_title(&youtube_id).await?;
@@ -257,6 +351,7 @@ async fn link_video(
             subject_id: body.subject_id,
             title: &title,
             description: description.as_deref(),
+            language_id,
             youtube_id: &youtube_id,
             uploaded_by_site: false,
             sort_order: body.sort_order.unwrap_or(0),
@@ -272,6 +367,7 @@ struct NewVideo<'a> {
     subject_id: i64,
     title: &'a str,
     description: Option<&'a str>,
+    language_id: i64,
     youtube_id: &'a str,
     uploaded_by_site: bool,
     sort_order: i32,
@@ -284,12 +380,14 @@ where
     E: sqlx::Executor<'e, Database = MySql>,
 {
     let res = sqlx::query(
-        "INSERT INTO videos (subject_id, title, description, youtube_id, embed_url, \
-         uploaded_by_site, sort_order, is_published, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO videos (subject_id, title, description, language_id, youtube_id, embed_url, \
+         uploaded_by_site, sort_order, is_published, created_by) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(v.subject_id)
     .bind(v.title)
     .bind(v.description)
+    .bind(v.language_id)
     .bind(v.youtube_id)
     .bind(youtube::embed_url(v.youtube_id))
     .bind(v.uploaded_by_site)
@@ -311,6 +409,7 @@ struct UpdateInput {
     subject_id: Option<i64>,
     title: Option<String>,
     description: Option<String>,
+    language_id: Option<i64>,
     sort_order: Option<i32>,
     is_published: Option<bool>,
 }
@@ -332,6 +431,10 @@ async fn update_video(
     let title = match body.title {
         Some(t) => clean_title(&t)?,
         None => existing.title.clone(),
+    };
+    let language_id = match body.language_id {
+        Some(id) => check_language(&state, Some(id)).await?,
+        None => existing.language_id,
     };
     let description = match body.description {
         Some(d) => clean_description(Some(d))?,
@@ -356,12 +459,13 @@ async fn update_video(
         }
     }
     sqlx::query(
-        "UPDATE videos SET subject_id = ?, title = ?, description = ?, sort_order = ?, \
-         is_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE videos SET subject_id = ?, title = ?, description = ?, language_id = ?, \
+         sort_order = ?, is_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(body.subject_id.unwrap_or(existing.subject_id))
     .bind(title)
     .bind(description)
+    .bind(language_id)
     .bind(body.sort_order.unwrap_or(existing.sort_order))
     .bind(body.is_published.unwrap_or(existing.is_published))
     .bind(id)
@@ -407,6 +511,8 @@ struct StartUploadInput {
     subject_id: i64,
     title: String,
     description: Option<String>,
+    /// Defaults to English.
+    language_id: Option<i64>,
     sort_order: Option<i32>,
     is_published: Option<bool>,
     /// File size in bytes.
@@ -422,6 +528,7 @@ struct UploadRow {
     subject_id: i64,
     title: String,
     description: Option<String>,
+    language_id: i64,
     sort_order: i32,
     is_published: bool,
     size: i64,
@@ -485,6 +592,7 @@ async fn start_upload(
             "content_type: expected a video type, got {content_type}"
         )));
     }
+    let language_id = check_language(&state, body.language_id).await?;
     check_subject(&state, actor, body.subject_id).await?;
 
     sqlx::query("DELETE FROM video_uploads WHERE created_at < NOW() - INTERVAL ? DAY")
@@ -503,14 +611,15 @@ async fn start_upload(
         .await?;
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
-        "INSERT INTO video_uploads (id, session_url, subject_id, title, description, sort_order, \
-         is_published, size, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO video_uploads (id, session_url, subject_id, title, description, language_id, \
+         sort_order, is_published, size, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&session)
     .bind(body.subject_id)
     .bind(&title)
     .bind(description.as_deref())
+    .bind(language_id)
     .bind(body.sort_order.unwrap_or(0))
     .bind(body.is_published.unwrap_or(false))
     .bind(body.size as i64)
@@ -533,8 +642,8 @@ async fn start_upload(
 /// The caller's own unfinished upload.
 async fn load_upload(state: &AppState, id: &str, user: &AuthUser) -> AppResult<UploadRow> {
     sqlx::query_as(
-        "SELECT id, session_url, subject_id, title, description, sort_order, is_published, size, \
-         received, created_by FROM video_uploads WHERE id = ? AND created_by = ?",
+        "SELECT id, session_url, subject_id, title, description, language_id, sort_order, \
+         is_published, size, received, created_by FROM video_uploads WHERE id = ? AND created_by = ?",
     )
     .bind(id)
     .bind(user.id)
@@ -564,6 +673,7 @@ async fn finish_upload(
                 subject_id: row.subject_id,
                 title: &row.title,
                 description: row.description.as_deref(),
+                language_id: row.language_id,
                 youtube_id,
                 uploaded_by_site: true,
                 sort_order: row.sort_order,

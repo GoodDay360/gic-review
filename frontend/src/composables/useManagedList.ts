@@ -13,14 +13,17 @@ import { useInfiniteSearch } from './useInfiniteSearch'
 export function useManagedList<T extends { id: number }>(path: string) {
   const category = ref<FilterId>('')
   const subject = ref<FilterId>('')
+  /** Extra filters for this list, e.g. `{ language_id: '2' }`; empty values are skipped. */
+  const extra = ref<Record<string, string>>({})
   const list = useInfiniteSearch<T>((search, offset, limit) => {
     const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
     if (search) query.set('search', search)
     if (category.value) query.set('category_id', String(category.value))
     if (subject.value) query.set('subject_id', String(subject.value))
+    for (const [k, v] of Object.entries(extra.value)) if (v) query.set(k, v)
     return api.get<Page<T>>(`${path}?${query}`)
   })
-  watch([category, subject], () => list.reset())
+  watch([category, subject, extra], () => list.reset(), { deep: true })
 
   /** Swap one loaded item (after publish / edit) without reloading the list. */
   function replaceItem(item: T) {
@@ -35,8 +38,15 @@ export function useManagedList<T extends { id: number }>(path: string) {
     ...list,
     category,
     subject,
+    extra,
     /** A filter or search is active (to pick the right empty state). */
-    isFiltered: () => !!(category.value || subject.value || list.search.value.trim()),
+    isFiltered: () =>
+      !!(
+        category.value ||
+        subject.value ||
+        Object.values(extra.value).some(Boolean) ||
+        list.search.value.trim()
+      ),
     replaceItem,
     removeItem,
   }

@@ -12,7 +12,7 @@ import {
   subjectsForEdit,
   type ManagedCategory,
 } from '@/api/categories'
-import type { Subject, Video, VideoConfig } from '@/api/types'
+import type { Subject, Video, VideoConfig, VideoLanguage } from '@/api/types'
 import { uploadVideo } from '@/api/videoUpload'
 import CategorySubjectFilter from '@/components/admin/CategorySubjectFilter.vue'
 import OwnershipBadge from '@/components/admin/OwnershipBadge.vue'
@@ -28,6 +28,9 @@ import { useToastStore } from '@/stores/toast'
 const toast = useToastStore()
 const categories = ref<ManagedCategory[]>([])
 const config = ref<VideoConfig | null>(null)
+const languages = ref<VideoLanguage[]>([])
+/** Videos added without a language are English. */
+const DEFAULT_LANGUAGE_ID = 1
 const subjects = computed<Subject[]>(() => categories.value.flatMap((y) => y.subjects))
 const formSubjects = computed<Subject[]>(() =>
   editing.value && editing.value !== 'new'
@@ -47,24 +50,63 @@ const {
   retry,
   reset,
   isFiltered,
+  extra,
   replaceItem,
   removeItem,
 } = useManagedList<Video>('/admin/videos')
 
 onMounted(async () => {
   try {
-    const [cats, cfg] = await Promise.all([
+    const [cats, cfg, langs] = await Promise.all([
       loadManagedCategories(),
       api.get<VideoConfig>('/admin/videos/config'),
+      api.get<VideoLanguage[]>('/admin/video-languages'),
     ])
     categories.value = cats
     config.value = cfg
+    languages.value = langs
   } catch (err) {
     toast.error(errorMessage(err))
   }
 })
 
 const subjectName = (id: number) => subjects.value.find((s) => s.id === id)?.name ?? '?'
+
+/** Language filter for the list ('' = all). */
+const languageFilter = computed({
+  get: () => extra.value.language_id ?? '',
+  set: (v: string | null) => (extra.value = { ...extra.value, language_id: v ?? '' }),
+})
+const languageFilterItems = computed(() => [
+  { title: 'All languages', value: '' },
+  ...languages.value.map((l) => ({ title: l.name, value: String(l.id) })),
+])
+
+// ----- add a language -----
+const addingLanguage = ref(false)
+const newLanguage = ref('')
+const savingLanguage = ref(false)
+function openAddLanguage() {
+  newLanguage.value = ''
+  addingLanguage.value = true
+}
+async function saveLanguage() {
+  const name = newLanguage.value.trim()
+  if (!name || savingLanguage.value) return
+  savingLanguage.value = true
+  try {
+    const created = await api.post<VideoLanguage>('/admin/video-languages', { name })
+    languages.value = [...languages.value, created]
+    // Adding one from the video form picks it for that video.
+    if (editing.value) videoForm.value.language_id = created.id
+    toast.success(`${created.name} added`)
+    addingLanguage.value = false
+  } catch (err) {
+    toast.error(errorMessage(err))
+  } finally {
+    savingLanguage.value = false
+  }
+}
 
 function formatBytes(n: number) {
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`
@@ -80,6 +122,7 @@ const videoForm = ref({
   title: '',
   description: '',
   youtube_url: '',
+  language_id: DEFAULT_LANGUAGE_ID,
   sort_order: 0,
   is_published: false,
 })
@@ -95,6 +138,7 @@ function openNew() {
     title: '',
     description: '',
     youtube_url: '',
+    language_id: DEFAULT_LANGUAGE_ID,
     sort_order: 0,
     is_published: false,
   })
@@ -108,6 +152,7 @@ function openEdit(v: Video) {
     title: v.title,
     description: v.description ?? '',
     youtube_url: '',
+    language_id: v.language_id,
     sort_order: v.sort_order,
     is_published: v.is_published,
   })
@@ -147,6 +192,7 @@ async function save() {
     subject_id: videoForm.value.subject_id,
     title: videoForm.value.title.trim(),
     description: videoForm.value.description.trim() || null,
+    language_id: videoForm.value.language_id,
     sort_order: Number(videoForm.value.sort_order) || 0,
     is_published: videoForm.value.is_published,
   }
@@ -270,6 +316,17 @@ async function confirmDelete() {
       v-model:subject="subjectFilter"
       :categories="categories"
     />
+    <div class="flex flex-wrap items-center gap-3">
+      <v-select
+        v-model="languageFilter"
+        :items="languageFilterItems"
+        label="Language"
+        prepend-inner-icon="mdi-translate"
+        hide-details
+        class="w-full sm:max-w-xs"
+      />
+      <v-btn variant="tonal" prepend-icon="mdi-plus" @click="openAddLanguage">Add language</v-btn>
+    </div>
     <SearchBar v-model="search" label="Search videos" placeholder="Search videos…" />
 
     <div v-if="loading && !videos.length" class="space-y-2">
@@ -288,7 +345,7 @@ async function confirmDelete() {
     <EmptyState
       v-else-if="!videos.length && isFiltered()"
       title="No matching videos"
-      message="No video matches the search and the selected category and subject."
+      message="No video matches the search and the selected category, subject and language."
       icon="mdi-filter-remove-outline"
     />
     <EmptyState v-else-if="!videos.length" title="No videos yet" icon="mdi-play-circle-outline" />
@@ -311,7 +368,7 @@ async function confirmDelete() {
           <div class="min-w-0 flex-1">
             <p class="font-medium text-ctp-text">{{ v.title }}</p>
             <p class="text-xs text-ctp-subtext0">
-              {{ subjectName(v.subject_id) }} · order {{ v.sort_order }} ·
+              {{ subjectName(v.subject_id) }} · {{ v.language_name }} · order {{ v.sort_order }} ·
               {{ v.uploaded_by_site ? 'uploaded' : 'linked' }}
             </p>
           </div>
@@ -422,6 +479,24 @@ async function confirmDelete() {
           persistent-hint
           required
         />
+        <div class="flex items-start gap-2">
+          <v-select
+            v-model="videoForm.language_id"
+            :items="languages"
+            item-title="name"
+            item-value="id"
+            label="Language"
+            prepend-inner-icon="mdi-translate"
+            class="flex-1"
+          />
+          <v-btn
+            variant="text"
+            icon="mdi-plus"
+            class="mt-2"
+            aria-label="Add a language"
+            @click="openAddLanguage"
+          />
+        </div>
         <v-text-field
           v-model="videoForm.title"
           :label="editing === 'new' && source === 'link' ? 'Title (optional)' : 'Title'"
@@ -481,6 +556,38 @@ async function confirmDelete() {
           "
           :loading="saving"
           >{{ editing === 'new' && source === 'upload' ? 'Upload' : 'Save' }}</v-btn
+        >
+      </template>
+    </BaseModal>
+
+    <BaseModal
+      :open="addingLanguage"
+      title="Add language"
+      size="sm"
+      @close="addingLanguage = false"
+    >
+      <v-form id="language-form" @submit.prevent="saveLanguage">
+        <v-text-field
+          v-model="newLanguage"
+          label="Language name"
+          placeholder="e.g. French"
+          maxlength="50"
+          autofocus
+          required
+          hint="Videos can then be marked as this language and filtered by it."
+          persistent-hint
+        />
+      </v-form>
+      <template #footer>
+        <v-btn variant="text" @click="addingLanguage = false">Cancel</v-btn>
+        <v-btn
+          color="primary"
+          type="submit"
+          form="language-form"
+          prepend-icon="mdi-plus"
+          :loading="savingLanguage"
+          :disabled="!newLanguage.trim()"
+          >Add</v-btn
         >
       </template>
     </BaseModal>

@@ -17,7 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         CategoryRow, Page, PageQuery, ReviewDto, ReviewRow, SubjectDto, SubjectRow, VideoDto,
-        VideoRow, category_columns, review_columns, subject_columns, video_columns,
+        VideoLanguage, VideoRow, category_columns, review_columns, subject_columns, video_columns,
     },
     repo,
     state::AppState,
@@ -40,6 +40,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/categories/{slug}/subjects/{subject}/videos",
             get(list_videos),
+        )
+        .route(
+            "/categories/{slug}/subjects/{subject}/video-languages",
+            get(list_video_languages),
         )
         // Legacy (pre per-category slugs): only works while the slug is used by one category.
         .route("/subjects/{slug}", get(get_subject_legacy))
@@ -329,11 +333,32 @@ struct VideoQuery {
     search: Option<String>,
     /// Only this video (for a direct link to it).
     id: Option<i64>,
+    /// Only videos in this language.
+    language_id: Option<i64>,
     offset: Option<i64>,
     limit: Option<i64>,
 }
 
-/// Published videos of a subject, paged (`Page`, max 20), searched by title or description.
+/// Languages that the subject's published videos are in, with how many videos each.
+async fn list_video_languages(
+    State(state): State<AppState>,
+    Path(p): Path<SubjectPath>,
+) -> AppResult<Json<Vec<VideoLanguage>>> {
+    let subject = find_subject(&state, Some(&p.slug), &p.subject).await?;
+    let languages = sqlx::query_as(
+        "SELECT l.id, l.name, COUNT(*) AS video_count FROM video_languages l \
+         JOIN videos v ON v.language_id = l.id \
+         WHERE v.subject_id = ? AND v.is_published = TRUE \
+         GROUP BY l.id, l.name ORDER BY l.name",
+    )
+    .bind(subject.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(languages))
+}
+
+/// Published videos of a subject, paged (`Page`, max 20), searched by title or description
+/// and filtered by `language_id`.
 async fn list_videos(
     State(state): State<AppState>,
     Path(p): Path<SubjectPath>,
@@ -353,12 +378,15 @@ async fn list_videos(
         video_columns!(),
         " FROM videos WHERE subject_id = ? AND is_published = TRUE \
          AND (? IS NULL OR id = ?) \
+         AND (? IS NULL OR language_id = ?) \
          AND (? IS NULL OR title LIKE ? OR COALESCE(description, '') LIKE ?) \
          ORDER BY sort_order, title, id LIMIT ? OFFSET ?"
     ))
     .bind(subject.id)
     .bind(q.id)
     .bind(q.id)
+    .bind(q.language_id)
+    .bind(q.language_id)
     .bind(pattern.as_deref())
     .bind(pattern.as_deref())
     .bind(pattern.as_deref())

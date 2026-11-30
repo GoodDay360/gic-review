@@ -104,7 +104,7 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Category page `/categories/:categorySlug` lists that category's subjects; subject pages link back to their category
 - ✅ Only one seeded subject: Human Computer Interaction (`hci`), in the default category "General" (renamable)
 - ✅ Activity modal per subject (Interactive Review / Quiz / Video); review and video shown disabled with "Coming soon" when there are none
-- ✅ Videos page per subject (`/categories/:category/:subject/videos`): published videos as thumbnail cards with search and infinite scroll; `?v=<id>` opens the YouTube player (`youtube-nocookie.com` embed, only YouTube embed URLs accepted) with title, description, creator and the subject's other videos; subject cards show the video count
+- ✅ Videos page per subject (`/categories/:category/:subject/videos`): published videos as thumbnail cards with search, a language filter and infinite scroll; `?v=<id>` opens the YouTube player (`youtube-nocookie.com` embed, only YouTube embed URLs accepted) with title, description, creator and the subject's other videos; subject cards show the video count
 - ✅ Interactive review page: list when there are several, sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) loaded from the R2 domain, back button
 - ✅ Review theme sync via `postMessage({ type: 'gic-theme', flavor, accent })`
 - ✅ Per-review scroll position saved in browser `localStorage` and restored through the sandbox-safe `postMessage` bridge; review HTML must implement the scroll protocol
@@ -195,11 +195,14 @@ subjects            id, category_id → categories (RESTRICT), slug (UNIQUE per 
 interactive_reviews id, subject_id → subjects (RESTRICT), title, slug (UNIQUE per subject), r2_key,
                     sort_order, is_published, created_by NULL → users (SET NULL), images_indexed, created_at, updated_at
 review_images       review_id → interactive_reviews (CASCADE), image_key (indexed), PK (review_id, image_key)
-videos              id, subject_id → subjects (RESTRICT), title, description NULL, youtube_id, embed_url
+video_languages     id, name (unique, case-insensitive), created_by NULL → users (SET NULL), created_at;
+                    seeded 1 = English (the default), 2 = Khmer; managers add more in the dashboard
+videos              id, subject_id → subjects (RESTRICT), title, description NULL,
+                    language_id → video_languages (RESTRICT, default 1 = English), youtube_id, embed_url
                     (youtube-nocookie embed), uploaded_by_site (TRUE = uploaded to the site's channel; deleted there
                     too), sort_order, is_published, created_by NULL → users (SET NULL), created_at, updated_at
 video_uploads       id CHAR(36), session_url (YouTube resumable session, secret), subject_id → subjects (CASCADE),
-                    title, description NULL, sort_order, is_published, size, received, created_by → users (CASCADE),
+                    title, description NULL, language_id, sort_order, is_published, size, received, created_by → users (CASCADE),
                     created_at (rows older than 7 days are dropped when a new upload starts)
 quizzes             id, subject_id → subjects (RESTRICT), title, description NULL, cover_image_key NULL,
                     is_published, created_by NULL → users (SET NULL), created_at, updated_at
@@ -220,7 +223,7 @@ api_keys            id, user_id → users (CASCADE), name, key_prefix, key_hash 
 
 Migrations: `20261118000001_init_schema.sql`, `20261118000002_seed_hci_subject.sql`,
 `20261118000003_api_keys.sql`, `20261118000004_content_shares.sql`, `20261118000005_years.sql` (creates the default category "General"), `20261118000006_year_owners.sql`, `20261118000007_year_subject_shares.sql` (adds category/subject shares, drops the item share tables),
-`20261118000008_session_version.sql`, `20261118000009_admin_env_password.sql`, `20261119000001_rename_years_to_categories.sql` (renames years → categories: tables `categories`, `category_shares`, column `subjects.category_id`), `20261119000002_share_with_all_managers.sql` (adds `categories.shared_with_all`, `subjects.shared_with_all`), `20261130000001_videos.sql` (`videos`, `video_uploads`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
+`20261118000008_session_version.sql`, `20261118000009_admin_env_password.sql`, `20261119000001_rename_years_to_categories.sql` (renames years → categories: tables `categories`, `category_shares`, column `subjects.category_id`), `20261119000002_share_with_all_managers.sql` (adds `categories.shared_with_all`, `subjects.shared_with_all`), `20261130000001_videos.sql` (`videos`, `video_uploads`), `20261130000002_video_languages.sql` (`video_languages`, `videos.language_id`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
 `reviews/{subject_id}/{uuid}.html`.
 
 ## API endpoints (current, prefix `/api`)
@@ -236,7 +239,8 @@ or admin session only, **A-s** = admin session only, **any** = any session or AP
 | `GET /categories/:slug/subjects/:subject` | public | one subject (subject slugs are unique per category) |
 | `GET /categories/:slug/subjects/:subject/reviews` | public | published reviews with `url` (`?v=` cache-buster) |
 | `GET /categories/:slug/subjects/:subject/quizzes` | public | published, with `question_count`, `available_modes` |
-| `GET /categories/:slug/subjects/:subject/videos[?search=&id=&offset=&limit=]` | public | published videos, always paged (`Page`, max 20); `id` = one video (direct link) |
+| `GET /categories/:slug/subjects/:subject/videos[?search=&id=&language_id=&offset=&limit=]` | public | published videos, always paged (`Page`, max 20); `id` = one video (direct link) |
+| `GET /categories/:slug/subjects/:subject/video-languages` | public | languages of the subject's published videos `[{id, name, video_count}]` (the page's language filter) |
 | `GET /subjects/:slug[/reviews\|/quizzes]` | public | legacy: only while one category uses the slug, else `422` |
 | `GET /quizzes/:id` | public / M | unpublished only for managers |
 | `POST /auth/login`, `POST /auth/logout` | public | login is rate-limited |
@@ -248,6 +252,8 @@ or admin session only, **A-s** = admin session only, **any** = any session or AP
 | `POST /admin/quizzes/import` | M `quizzes:write` | one transaction |
 | `POST /admin/uploads/image`, `DELETE /admin/uploads/image/*key` | M `quizzes:write` or `reviews:write` | |
 | `GET/POST /admin/reviews`, `GET/PUT/DELETE /admin/reviews/:id` | M `reviews:write` | multipart `.html`; delete owner-only |
+| `GET /admin/video-languages` | M `videos:write` | all languages `[{id, name, video_count}]` |
+| `POST /admin/video-languages` | M session only | `{name}` (≤ 50, unique ignoring case → `409`) → `201`; API keys get `403 api_key_not_allowed` |
 | `GET /admin/videos/config` | M `videos:write` | `{ can_upload, chunk_size, max_size_bytes, privacy_status }` |
 | `GET/POST /admin/videos`, `GET/PUT/DELETE /admin/videos/:id` | M `videos:write` | POST = link `{subject_id, youtube_url, title?, …}` (oEmbed check); PUT JSON partial; DELETE owner-only, also deletes on YouTube when `uploaded_by_site` (`?keep_on_youtube=true` to skip) |
 | `POST /admin/videos/uploads` | M `videos:write` | `{subject_id, title, size, content_type?, …}` → opens a YouTube session, `503 not_configured` without `YOUTUBE_*` |
@@ -307,6 +313,8 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
 
 ## Changelog
 
+- 2026-11-30: **Video languages.** Each video has a language (`videos.language_id`; existing videos and videos added without one are English). Seeded English and Khmer; managers add more from Dashboard → Videos → *Add language* (session only, not API keys). The public Videos page filters by language (chips, shown when a subject has videos in more than one language) and the dashboard has a Language filter and a language picker in the video form. `language_id` on link/upload/update and as a filter on `/admin/videos` and the public list. Migration `20261130000002_video_languages`.
+- 2026-11-30: Hide the floating *Continue quiz* button while a video is playing.
 - 2026-11-30: Editing the title or description of a video the site uploaded also updates it on YouTube (YouTube first; if it refuses, nothing changes). The edit form says whether the change reaches YouTube.
 - 2026-11-30: **Videos.** Subjects get a third activity, Video, next to Interactive Review and Quiz, with any number of videos per subject. Videos are hosted on YouTube and embedded (`youtube-nocookie.com`). Managers upload a file in Dashboard → Videos (the backend uploads it to the site's channel through the YouTube Data API v3, with `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` / `YOUTUBE_PRIVACY_STATUS`) or paste an existing YouTube link. Uploads are chunked: 4 MiB pieces streamed straight through to YouTube, so a 512 MB server handles files of any size. Deleting a site-uploaded video also deletes it on YouTube. New API key scope `videos:write`, `video_count` on subjects, public `GET …/videos`, admin `/admin/videos…` endpoints, new error codes `upstream_error` (502) and `not_configured` (503). Migration `20261130000001_videos`. New guide `docs/AI-HOW-ADD-VIDEO.md`; YouTube setup in this file.
 

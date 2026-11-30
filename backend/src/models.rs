@@ -70,6 +70,8 @@ impl PageQuery {
 pub struct AdminListQuery {
     pub subject_id: Option<i64>,
     pub category_id: Option<i64>,
+    /// `/admin/videos` only: videos in this language.
+    pub language_id: Option<i64>,
     // Not `#[serde(flatten)]` of `PageQuery`: flatten breaks number parsing in query strings.
     pub search: Option<String>,
     pub offset: Option<i64>,
@@ -79,6 +81,7 @@ pub struct AdminListQuery {
 impl AdminListQuery {
     pub fn is_paged(&self) -> bool {
         self.category_id.is_some()
+            || self.language_id.is_some()
             || self.search.is_some()
             || self.offset.is_some()
             || self.limit.is_some()
@@ -247,6 +250,8 @@ pub struct VideoRow {
     pub subject_id: i64,
     pub title: String,
     pub description: Option<String>,
+    pub language_id: i64,
+    pub language_name: String,
     pub youtube_id: String,
     pub embed_url: String,
     pub uploaded_by_site: bool,
@@ -263,9 +268,10 @@ pub struct VideoRow {
 /// The table must not be aliased: the creator subquery refers to `videos`.
 macro_rules! video_columns {
     () => {
-        "id, subject_id, title, description, youtube_id, embed_url, uploaded_by_site, sort_order, \
-         is_published, created_by, created_at, updated_at, (SELECT u.display_name FROM users u \
-         WHERE u.id = videos.created_by) AS created_by_name"
+        "id, subject_id, title, description, language_id, (SELECT l.name FROM video_languages l \
+         WHERE l.id = videos.language_id) AS language_name, youtube_id, embed_url, \
+         uploaded_by_site, sort_order, is_published, created_by, created_at, updated_at, \
+         (SELECT u.display_name FROM users u WHERE u.id = videos.created_by) AS created_by_name"
     };
 }
 pub(crate) use video_columns;
@@ -276,6 +282,9 @@ pub struct VideoDto {
     pub subject_id: i64,
     pub title: String,
     pub description: Option<String>,
+    /// Language the video is spoken in (`video_languages`; English if none was given).
+    pub language_id: i64,
+    pub language_name: String,
     pub youtube_id: String,
     /// Privacy-enhanced YouTube embed URL (`youtube-nocookie.com/embed/<id>`).
     pub embed_url: String,
@@ -298,6 +307,8 @@ impl From<VideoRow> for VideoDto {
             subject_id: r.subject_id,
             title: r.title,
             description: r.description,
+            language_id: r.language_id,
+            language_name: r.language_name,
             watch_url: crate::youtube::watch_url(&r.youtube_id),
             thumbnail_url: crate::youtube::thumbnail_url(&r.youtube_id),
             youtube_id: r.youtube_id,
@@ -538,3 +549,17 @@ pub fn question_image_keys(q: &QuestionDto) -> Vec<String> {
     keys.extend(q.options.iter().filter_map(|o| o.image_key.clone()));
     keys
 }
+
+// ---------- Video languages ----------
+
+/// The language a video is spoken in. English (id 1) is the default.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct VideoLanguage {
+    pub id: i64,
+    pub name: String,
+    /// Videos in this language (published only on public endpoints).
+    pub video_count: i64,
+}
+
+/// Videos added without a language are in this one.
+pub const DEFAULT_VIDEO_LANGUAGE_ID: i64 = 1;

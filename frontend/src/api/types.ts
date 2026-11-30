@@ -93,6 +93,9 @@ export interface Video extends ManagedFields {
   subject_id: number
   title: string
   description: string | null
+  /** Language the video is spoken in (English when none was given). */
+  language_id: number
+  language_name: string
   youtube_id: string
   /** Privacy-enhanced YouTube embed URL (youtube-nocookie.com/embed/<id>). */
   embed_url: string
@@ -105,6 +108,14 @@ export interface Video extends ManagedFields {
   created_by_name: string | null
   created_at: string
   updated_at: string
+}
+
+/** A video language (`/admin/video-languages`, or a subject's `/video-languages`). */
+export interface VideoLanguage {
+  id: number
+  name: string
+  /** Videos in this language (only published ones on the public endpoint). */
+  video_count: number
 }
 
 /** `GET /admin/videos/config`. */

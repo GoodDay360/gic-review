@@ -13,6 +13,7 @@ export interface VideoUploadMeta {
   subject_id: number
   title: string
   description: string | null
+  language_id: number
   sort_order: number
   is_published: boolean
 }

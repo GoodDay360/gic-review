@@ -67,6 +67,7 @@ Full URL = `BASE` + path. `{id}` = a video id, `{upload_id}` = an upload id.
 | 11 | `PUT` | `/admin/videos/{id}` | yes | change title, description, subject, order, published |
 | 12 | `DELETE` | `/admin/videos/{id}` | yes | delete a video (owner only; **ask the human first**) |
 | 13 | `GET` | `/categories/{category_slug}/subjects/{subject_slug}/videos` | no | see what students see (published videos only) |
+| 14 | `GET` | `/admin/video-languages` | yes | list the languages a video can be in (`language_id`) |
 
 **A file upload needs #1, #2, #3, #6 and #7 (and #8 if a piece fails). A link needs #1, #2 and #5.**
 
@@ -121,6 +122,7 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
     "subject_id": 7,
     "title": "Lecture 3: Usability heuristics",
     "description": "Nielsen’s 10 heuristics with examples.",
+    "language_id": 1,
     "sort_order": 3,
     "is_published": false,
     "size": 734003200,
@@ -237,17 +239,18 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 files appear on YouTube (`unlisted` = only people with the link, `public`).
 
 ### #4 `GET /admin/videos?subject_id={n}`
-Plain array of video objects. Add `search`, `offset`, `limit` (max 20) for one page
-`{ "items": [...], "has_more": bool }`.
+Plain array of video objects. Add `search`, `language_id`, `offset`, `limit` (max 20) for one
+page `{ "items": [...], "has_more": bool }`.
 
 ### #5 `POST /admin/videos` (JSON)
 `subject_id` (required), `youtube_url` (required), `title` (≤ 200, optional), `description`
-(≤ 5000, optional), `sort_order` (default `0`, lower comes first), `is_published` (default
-`false`). → `201` video object.
+(≤ 5000, optional), `language_id` (the language spoken in the video, from #14; default `1` =
+English), `sort_order` (default `0`, lower comes first), `is_published` (default `false`).
+→ `201` video object.
 
 ### #6 `POST /admin/videos/uploads` (JSON)
 `subject_id`, `title` (≤ 200) and `size` (bytes, ≥ 1) are required; `description`,
-`sort_order`, `is_published` as in #5; `content_type` (default `video/*`, must be a `video/…`
+`language_id`, `sort_order`, `is_published` as in #5; `content_type` (default `video/*`, must be a `video/…`
 type). The title and description are also used on YouTube. → `201` upload state:
 `{ upload_id, size, received, chunk_size, done, video }`. `503 not_configured` → uploads are
 not set up (use recipe B).
@@ -267,7 +270,8 @@ week).
 Cancels an unfinished upload. → `204`.
 
 ### #11 `PUT /admin/videos/{id}` (JSON)
-Any of `subject_id`, `title`, `description` (`""` clears it), `sort_order`, `is_published`.
+Any of `subject_id`, `title`, `description` (`""` clears it), `language_id`, `sort_order`,
+`is_published`.
 Only the given fields change. For a video the site uploaded (`"uploaded_by_site": true`), a new
 `title` or `description` is also saved on YouTube; if YouTube refuses (`502 upstream_error`),
 nothing changes. A linked video changes on GIC Review only.
@@ -277,6 +281,12 @@ Owner only (`403 owner_only` for shared items). A video the site uploaded is **a
 YouTube**; add `?keep_on_youtube=true` to only remove it from GIC Review. Always ask the human
 before deleting.
 
+### #14 `GET /admin/video-languages`
+`[{ "id": 1, "name": "English", "video_count": 12 }, { "id": 2, "name": "Khmer", … }]`. Pick
+the `language_id` the video is spoken in; if you can't tell, ask the human (English is the
+default). You **can't add a language** with an API key: if the one you need is missing, ask the
+human to add it in **Dashboard → Videos → Add language**.
+
 ### The video object (returned by #4, #5, #7, #8, #10, #11)
 
 ```json
@@ -285,6 +295,8 @@ before deleting.
   "subject_id": 7,
   "title": "Lecture 3: Usability heuristics",
   "description": "Nielsen’s 10 heuristics with examples.",
+  "language_id": 1,
+  "language_name": "English",
   "youtube_id": "dQw4w9WgXcQ",
   "embed_url": "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
   "watch_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -327,6 +339,7 @@ says what to fix.
 
 - [ ] The key has `videos:write`, and the subject has `"can_add_content": true`.
 - [ ] No video with the same title already exists in the subject (or the human said it's fine).
+- [ ] Each video has the right `language_id` (#14), or the human agreed to English.
 - [ ] Titles are clear (e.g. "Lecture 3: Usability heuristics"), at most 200 characters.
 - [ ] Uploads: every piece except the last is exactly `chunk_size` bytes; after an error you
       resumed from #8's `received`, not from zero.

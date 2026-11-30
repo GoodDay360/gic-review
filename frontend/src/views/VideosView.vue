@@ -7,7 +7,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api, errorMessage } from '@/api/client'
-import type { Page, Subject, Video } from '@/api/types'
+import type { Page, Subject, Video, VideoLanguage } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import InfiniteScrollSentinel from '@/components/InfiniteScrollSentinel.vue'
 import SearchBar from '@/components/SearchBar.vue'
@@ -22,6 +22,9 @@ const route = useRoute()
 const router = useRouter()
 const directVideo = ref<Video | null>(null)
 const directVideoError = ref<string | null>(null)
+/** Languages the subject's videos are in, and the one picked to filter by (0: all). */
+const languages = ref<VideoLanguage[]>([])
+const languageId = ref(0)
 
 const {
   data: subject,
@@ -41,14 +44,35 @@ const {
   reset,
 } = useInfiniteSearch<Video>((search, offset, limit) => {
   const query = new URLSearchParams({ search, offset: String(offset), limit: String(limit) })
+  if (languageId.value) query.set('language_id', String(languageId.value))
   return api.get<Page<Video>>(`${apiPath.value}/videos?${query}`)
 })
+
+async function loadLanguages() {
+  const path = apiPath.value
+  try {
+    const list = await api.get<VideoLanguage[]>(`${path}/video-languages`)
+    if (path === apiPath.value) languages.value = list
+  } catch {
+    // The filter is optional: without it, all videos are listed.
+    if (path === apiPath.value) languages.value = []
+  }
+}
+watch(languageId, () => reset())
 watch(apiPath, () => {
-  if (search.value) search.value = ''
-  else reset()
+  languages.value = []
+  // Clearing a filter reloads the list through its own watcher.
+  const filtered = languageId.value !== 0 || search.value !== ''
+  languageId.value = 0
+  search.value = ''
+  if (!filtered) reset()
   run()
+  loadLanguages()
 })
-onMounted(run)
+onMounted(() => {
+  run()
+  loadLanguages()
+})
 
 const selectedId = computed(() => {
   const v = Number(route.query.v)
@@ -178,8 +202,11 @@ function open(v: Video) {
         </div>
         <div class="mt-4 space-y-1">
           <h2 class="text-lg font-semibold text-ctp-text">{{ selected.title }}</h2>
-          <p v-if="selected.created_by_name" class="text-xs text-ctp-overlay1">
-            Created by {{ selected.created_by_name }}
+          <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ctp-overlay1">
+            <span class="flex items-center gap-1">
+              <v-icon icon="mdi-translate" size="14" /> {{ selected.language_name }}
+            </span>
+            <span v-if="selected.created_by_name">Created by {{ selected.created_by_name }}</span>
           </p>
           <p v-if="selected.description" class="whitespace-pre-line pt-2 text-sm text-ctp-subtext0">
             {{ selected.description }}
@@ -218,7 +245,22 @@ function open(v: Video) {
 
     <!-- List -->
     <template v-else>
-      <SearchBar v-model="search" class="mb-5" label="Search videos" placeholder="Search videos…" />
+      <SearchBar v-model="search" class="mb-3" label="Search videos" placeholder="Search videos…" />
+      <!-- Only worth showing when the subject has videos in more than one language. -->
+      <v-chip-group
+        v-if="languages.length > 1"
+        v-model="languageId"
+        mandatory
+        selected-class="text-ctp-accent"
+        class="mb-4"
+        aria-label="Filter by language"
+      >
+        <v-chip :value="0" variant="outlined" filter>All languages</v-chip>
+        <v-chip v-for="l in languages" :key="l.id" :value="l.id" variant="outlined" filter>
+          {{ l.name }}
+          <span class="ml-1 text-ctp-overlay1">{{ l.video_count }}</span>
+        </v-chip>
+      </v-chip-group>
       <div
         v-if="videosLoading && videos.length === 0"
         class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
@@ -237,8 +279,12 @@ function open(v: Video) {
       </EmptyState>
       <EmptyState
         v-else-if="videos.length === 0"
-        :title="search ? 'No matching videos' : 'Coming soon'"
-        :message="search ? 'Try another search.' : 'There are no videos for this subject yet.'"
+        :title="search || languageId !== 0 ? 'No matching videos' : 'Coming soon'"
+        :message="
+          search || languageId !== 0
+            ? 'Try another search or language.'
+            : 'There are no videos for this subject yet.'
+        "
         icon="mdi-play-circle-outline"
       />
       <template v-else>
@@ -281,11 +327,15 @@ function open(v: Video) {
                   {{ v.description }}
                 </p>
                 <p
-                  v-if="v.created_by_name"
-                  class="mt-auto flex items-center gap-1 pt-1 text-xs text-ctp-overlay1"
+                  class="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-ctp-overlay1"
                 >
-                  <v-icon icon="mdi-account-outline" size="14" /> Created by
-                  {{ v.created_by_name }}
+                  <span class="flex items-center gap-1">
+                    <v-icon icon="mdi-translate" size="14" /> {{ v.language_name }}
+                  </span>
+                  <span v-if="v.created_by_name" class="flex items-center gap-1">
+                    <v-icon icon="mdi-account-outline" size="14" /> Created by
+                    {{ v.created_by_name }}
+                  </span>
                 </p>
               </div>
             </v-card>

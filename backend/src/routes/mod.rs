@@ -11,6 +11,7 @@ pub mod shares;
 pub mod subjects;
 pub mod uploads;
 pub mod users;
+pub mod videos;
 
 use axum::Router;
 
@@ -24,6 +25,7 @@ pub fn api(config: &Config) -> Router<AppState> {
         .merge(import::router())
         .merge(uploads::router(config))
         .merge(reviews::router(config))
+        .merge(videos::router())
         .merge(users::router())
         .merge(subjects::router())
         .merge(categories::router())

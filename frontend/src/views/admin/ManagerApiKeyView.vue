@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * A manager's personal API key (max one active). Scripts and AI assistants send it as
- * `Authorization: Bearer gic_…` to add quizzes and interactive reviews.
+ * `Authorization: Bearer gic_…` to add quizzes, interactive reviews and videos.
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 
@@ -31,6 +31,11 @@ const SCOPES: { id: ApiScope; label: string; hint: string }[] = [
     label: 'Interactive reviews',
     hint: 'Upload, replace and delete interactive review HTML.',
   },
+  {
+    id: 'videos:write',
+    label: 'Videos',
+    hint: 'Upload videos to YouTube or add YouTube links; edit and delete videos.',
+  },
 ]
 const EXPIRY = [
   { value: 30, label: '30 days' },
@@ -43,7 +48,7 @@ const formOpen = ref(false)
 const regenerating = ref(false)
 const form = reactive({
   name: 'AI assistant',
-  scopes: ['quizzes:write', 'reviews:write'] as ApiScope[],
+  scopes: ['quizzes:write', 'reviews:write', 'videos:write'] as ApiScope[],
   expiry: 90,
 })
 const saving = ref(false)
@@ -124,8 +129,8 @@ curl -H "Authorization: Bearer ${created.value ?? 'gic_…'}" \\
   <div class="space-y-5">
     <h1 class="animate__animated animate__fadeInDown text-2xl font-bold text-ctp-text">API key</h1>
     <v-alert type="info" icon="mdi-robot-outline" class="max-w-3xl text-sm">
-      Use an API key to let a script or an AI assistant add quizzes and interactive reviews for you.
-      It acts as you, with only the permissions you choose. You can have
+      Use an API key to let a script or an AI assistant add quizzes, interactive reviews and videos
+      for you. It acts as you, with only the permissions you choose. You can have
       <strong class="text-ctp-text">one active key</strong>; regenerate it if it leaks. Your admin
       can see and revoke it.
     </v-alert>

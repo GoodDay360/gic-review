@@ -14,6 +14,7 @@ use gic_review_api::{
     rate_limit::RateLimiter,
     state::AppState,
     storage::Storage,
+    youtube::YouTube,
 };
 use http_body_util::BodyExt;
 use sqlx::{
@@ -50,11 +51,14 @@ pub fn test_config() -> Config {
         max_concurrent_image_uploads: 5,
         cache_max_bytes: 4 * 1024 * 1024,
         cache_ttl_seconds: 300,
+        youtube: None,
+        youtube_privacy_status: "unlisted".into(),
     }
 }
 
 pub fn app_with_pool(db: MySqlPool) -> Router {
     let config = test_config();
+    let youtube = Arc::new(YouTube::new(&config));
     build_router(AppState {
         db,
         storage: Storage::new(&config),
@@ -63,6 +67,7 @@ pub fn app_with_pool(db: MySqlPool) -> Router {
         image_upload_slots: Arc::new(Semaphore::new(5)),
         // Same cache as production, so tests exercise caching and invalidation.
         cache: ResponseCache::new(4 * 1024 * 1024, Duration::from_secs(300)),
+        youtube,
     })
 }
 

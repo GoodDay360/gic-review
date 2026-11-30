@@ -41,6 +41,14 @@ defineEmits<{ select: [subject: Subject] }>()
       >
         {{ subject.review_count }} interactive review{{ subject.review_count === 1 ? '' : 's' }}
       </v-chip>
+      <v-chip
+        v-if="subject.video_count"
+        size="small"
+        variant="tonal"
+        prepend-icon="mdi-play-circle-outline"
+      >
+        {{ subject.video_count }} video{{ subject.video_count === 1 ? '' : 's' }}
+      </v-chip>
     </span>
   </v-card>
 </template>

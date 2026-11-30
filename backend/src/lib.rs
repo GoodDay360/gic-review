@@ -19,6 +19,7 @@ pub mod routes;
 pub mod state;
 pub mod storage;
 pub mod validation;
+pub mod youtube;
 
 use std::time::Duration;
 

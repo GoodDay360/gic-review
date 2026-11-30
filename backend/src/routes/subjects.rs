@@ -205,9 +205,9 @@ async fn delete_subject(
         .execute(&state.db)
         .await
         .map_err(|e| match AppError::from(e) {
-            AppError::Conflict(_) => {
-                AppError::Conflict("delete or move this subject's quizzes and reviews first".into())
-            }
+            AppError::Conflict(_) => AppError::Conflict(
+                "delete or move this subject's quizzes, reviews and videos first".into(),
+            ),
             other => other,
         })?;
     Ok(StatusCode::NO_CONTENT)

@@ -31,6 +31,12 @@ const STAFF_ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/api/admin/uploads/image"),
     ("POST", "/api/admin/uploads/cleanup-orphans"),
     ("POST", "/api/admin/reviews"),
+    ("GET", "/api/admin/videos"),
+    ("POST", "/api/admin/videos"),
+    ("GET", "/api/admin/videos/config"),
+    ("POST", "/api/admin/videos/uploads"),
+    ("PUT", "/api/admin/videos/uploads/x"),
+    ("DELETE", "/api/admin/videos/1"),
     ("GET", "/api/admin/users"),
     ("POST", "/api/admin/users"),
     ("PATCH", "/api/admin/users/2"),
@@ -2064,4 +2070,160 @@ async fn db_question_text_format_defaults_to_plain_and_is_per_question() {
     )
     .await;
     assert_eq!(r.json["questions"][0]["text_format"], "plain");
+}
+
+#[tokio::test]
+async fn db_videos_follow_content_rules() {
+    let Some(tdb) = common::test_db().await else {
+        return;
+    };
+    let db = tdb.pool.clone();
+    let owner_id = insert_manager(&db, "v1@example.com", "manager-pass-1", true).await;
+    insert_manager(&db, "v2@example.com", "manager-pass-2", true).await;
+    let app = app_with_pool(db.clone());
+    let owner = cookie_from(
+        &login(&app, "v1@example.com", "manager-pass-1")
+            .await
+            .set_cookie
+            .unwrap(),
+    );
+    let other = cookie_from(
+        &login(&app, "v2@example.com", "manager-pass-2")
+            .await
+            .set_cookie
+            .unwrap(),
+    );
+    let subject_id = own_subject(&app, &owner, "vid").await;
+
+    // YouTube is not configured in tests: uploads are refused, the config says so.
+    let config = send(&app, "GET", "/api/admin/videos/config", Some(&owner), None).await;
+    assert_eq!(config.status, StatusCode::OK);
+    assert_eq!(config.json["can_upload"], false);
+    assert_eq!(config.json["chunk_size"], 4 * 1024 * 1024);
+    let upload = send(
+        &app,
+        "POST",
+        "/api/admin/videos/uploads",
+        Some(&owner),
+        Some(json!({ "subject_id": subject_id, "title": "Lecture", "size": 1000 })),
+    )
+    .await;
+    assert_eq!(
+        upload.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{:?}",
+        upload.json
+    );
+    assert_eq!(upload.json["error"]["code"], "not_configured");
+
+    // Links must be YouTube links (checked before any network call).
+    let bad = send(
+        &app,
+        "POST",
+        "/api/admin/videos",
+        Some(&owner),
+        Some(json!({ "subject_id": subject_id, "youtube_url": "https://vimeo.com/1" })),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A linked video (inserted directly: linking asks YouTube's oEmbed over the network).
+    let video_id = sqlx::query(
+        "INSERT INTO videos (subject_id, title, youtube_id, embed_url, created_by) \
+         VALUES (?, 'Intro', 'dQw4w9WgXcQ', 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ', ?)",
+    )
+    .bind(subject_id)
+    .bind(owner_id)
+    .execute(&db)
+    .await
+    .unwrap()
+    .last_insert_id() as i64;
+    let public = "/api/categories/category-vid/subjects/subject-vid/videos";
+    let listed = send(&app, "GET", public, None, None).await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.json);
+    assert_eq!(
+        listed.json["items"].as_array().unwrap().len(),
+        0,
+        "unpublished is hidden"
+    );
+
+    // Only managers with access see it.
+    let hidden = send(
+        &app,
+        "GET",
+        &format!("/api/admin/videos/{video_id}"),
+        Some(&other),
+        None,
+    )
+    .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+    let published = send(
+        &app,
+        "PUT",
+        &format!("/api/admin/videos/{video_id}"),
+        Some(&owner),
+        Some(json!({ "is_published": true, "description": "Week 1" })),
+    )
+    .await;
+    assert_eq!(published.status, StatusCode::OK, "{:?}", published.json);
+    assert_eq!(published.json["access"], "owner");
+    let listed = send(&app, "GET", public, None, None).await;
+    let items = listed.json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0]["embed_url"],
+        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"
+    );
+    assert_eq!(items[0]["description"], "Week 1");
+    let subject = send(
+        &app,
+        "GET",
+        "/api/categories/category-vid/subjects/subject-vid",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(subject.json["video_count"], 1);
+
+    // API keys need videos:write.
+    let reviews_key = create_key(&app, &owner, &["reviews:write"], false)
+        .await
+        .json["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = send_key(&app, "GET", "/api/admin/videos", &reviews_key, None).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.json["error"]["code"], "missing_scope");
+    let videos_key = create_key(&app, &owner, &["videos:write"], true).await.json["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let allowed = send_key(&app, "GET", "/api/admin/videos", &videos_key, None).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.json);
+    assert_eq!(allowed.json.as_array().unwrap().len(), 1);
+
+    // A subject with videos can't be deleted; a linked video is deleted without YouTube.
+    let blocked = send(
+        &app,
+        "DELETE",
+        &format!("/api/admin/subjects/{subject_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(blocked.status, StatusCode::CONFLICT);
+    let deleted = send_key(
+        &app,
+        "DELETE",
+        &format!("/api/admin/videos/{video_id}"),
+        &videos_key,
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{:?}", deleted.json);
+    let listed = send(&app, "GET", public, None, None).await;
+    assert_eq!(listed.json["items"].as_array().unwrap().len(), 0);
+    tdb.cleanup().await;
 }

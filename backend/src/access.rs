@@ -3,9 +3,9 @@
 //! **Categories** belong to their creator. The category owner (or an admin) manages the category, its
 //! subjects, and who it is shared with. A category, or one subject of a category, can be **shared** with
 //! other users by email, or with every manager at once (dashboard only). There is no per-item sharing: access to a category or
-//! subject covers every quiz and interactive review inside it.
+//! subject covers every quiz, interactive review and video inside it.
 //!
-//! Access to a quiz/review, from strongest to weakest:
+//! Access to a quiz/review/video, from strongest to weakest:
 //! - `owner`: you created the item;
 //! - `admin`: you are an admin (every item);
 //! - `category_owner`: the item is in a category you own;
@@ -33,6 +33,7 @@ use crate::{
 pub enum Content {
     Quiz,
     Review,
+    Video,
 }
 
 impl Content {
@@ -40,6 +41,16 @@ impl Content {
         match self {
             Self::Quiz => "quiz",
             Self::Review => "review",
+            Self::Video => "video",
+        }
+    }
+
+    /// The item's table (aliased `z` in access queries).
+    fn table(self) -> &'static str {
+        match self {
+            Self::Quiz => "quizzes",
+            Self::Review => "interactive_reviews",
+            Self::Video => "videos",
         }
     }
 }
@@ -129,38 +140,31 @@ pub async fn require(
     id: i64,
     actor: Actor,
 ) -> AppResult<AccessInfo> {
-    let row: Option<AccessRow> = match kind {
-        Content::Quiz => {
-            sqlx::query_as(
+    macro_rules! access_sql {
+        ($table:literal) => {
+            concat!(
                 "SELECT z.created_by, u.display_name, y.created_by, \
                  CAST(y.shared_with_all OR sj.shared_with_all \
                    OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) \
                    OR EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ?) AS SIGNED) \
-                 FROM quizzes z JOIN subjects sj ON sj.id = z.subject_id JOIN categories y ON y.id = sj.category_id \
-                 LEFT JOIN users u ON u.id = z.created_by WHERE z.id = ?",
+                 FROM ",
+                $table,
+                " z JOIN subjects sj ON sj.id = z.subject_id JOIN categories y ON y.id = sj.category_id \
+                 LEFT JOIN users u ON u.id = z.created_by WHERE z.id = ?"
             )
-            .bind(actor.id)
-            .bind(actor.id)
-            .bind(id)
-            .fetch_optional(db)
-            .await?
-        }
-        Content::Review => {
-            sqlx::query_as(
-                "SELECT r.created_by, u.display_name, y.created_by, \
-                 CAST(y.shared_with_all OR sj.shared_with_all \
-                   OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) \
-                   OR EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ?) AS SIGNED) \
-                 FROM interactive_reviews r JOIN subjects sj ON sj.id = r.subject_id JOIN categories y ON y.id = sj.category_id \
-                 LEFT JOIN users u ON u.id = r.created_by WHERE r.id = ?",
-            )
-            .bind(actor.id)
-            .bind(actor.id)
-            .bind(id)
-            .fetch_optional(db)
-            .await?
-        }
+        };
+    }
+    let sql: &'static str = match kind {
+        Content::Quiz => access_sql!("quizzes"),
+        Content::Review => access_sql!("interactive_reviews"),
+        Content::Video => access_sql!("videos"),
     };
+    let row: Option<AccessRow> = sqlx::query_as(sql)
+        .bind(actor.id)
+        .bind(actor.id)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
     let (owner_id, owner_name, category_owner, shared) =
         row.ok_or(AppError::NotFound(kind.label()))?;
     let access = access_for(actor, owner_id, category_owner, shared > 0)
@@ -182,10 +186,7 @@ pub async fn accessible(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let table = match kind {
-        Content::Quiz => "quizzes",
-        Content::Review => "interactive_reviews",
-    };
+    let table = kind.table();
     let mut query = QueryBuilder::<MySql>::new(
         "SELECT z.id, z.created_by, u.display_name, y.created_by, \
          CAST(y.shared_with_all OR sj.shared_with_all \

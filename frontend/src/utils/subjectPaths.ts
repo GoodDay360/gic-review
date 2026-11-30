@@ -4,7 +4,7 @@
  */
 const enc = encodeURIComponent
 
-export type SubjectPage = 'review' | 'quizzes'
+export type SubjectPage = 'review' | 'quizzes' | 'videos'
 
 /** App route of a category's subject list (with `subjectSlug`, its activity modal open). */
 export function categoryPath(categorySlug: string, subjectSlug?: string) {
@@ -17,7 +17,7 @@ export function subjectPagePath(categorySlug: string, subjectSlug: string, page:
   return `/categories/${enc(categorySlug)}/${enc(subjectSlug)}/${page}`
 }
 
-/** API path of a subject (append `/reviews` or `/quizzes`). */
+/** API path of a subject (append `/reviews`, `/quizzes` or `/videos`). */
 export function subjectApiPath(categorySlug: string, subjectSlug: string) {
   return `/categories/${enc(categorySlug)}/subjects/${enc(subjectSlug)}`
 }

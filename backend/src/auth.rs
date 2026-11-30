@@ -359,6 +359,12 @@ impl ScopeRequirement for ReviewsScope {
     const ANY_OF: &'static [ApiScope] = &[ApiScope::ReviewsWrite];
 }
 
+/// Videos.
+pub struct VideosScope;
+impl ScopeRequirement for VideosScope {
+    const ANY_OF: &'static [ApiScope] = &[ApiScope::VideosWrite];
+}
+
 /// Image uploads (used by both quizzes and reviews).
 pub struct ContentScope;
 impl ScopeRequirement for ContentScope {
@@ -488,6 +494,8 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 pub type QuizManager = RequireEditor<QuizzesScope>;
 /// Editor allowed to change interactive reviews (session, or API key with `reviews:write`).
 pub type ReviewManager = RequireEditor<ReviewsScope>;
+/// Editor allowed to change videos (session, or API key with `videos:write`).
+pub type VideoManager = RequireEditor<VideosScope>;
 /// Editor allowed to upload images (session, or API key with either write scope).
 pub type ContentManager = RequireEditor<ContentScope>;
 

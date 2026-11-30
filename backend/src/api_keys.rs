@@ -22,15 +22,23 @@ pub enum ApiScope {
     /// Upload/replace/delete interactive reviews (and upload images for them).
     #[serde(rename = "reviews:write")]
     ReviewsWrite,
+    /// Upload/link/edit/delete videos (YouTube).
+    #[serde(rename = "videos:write")]
+    VideosWrite,
 }
 
 impl ApiScope {
-    pub const ALL: &'static [ApiScope] = &[ApiScope::QuizzesWrite, ApiScope::ReviewsWrite];
+    pub const ALL: &'static [ApiScope] = &[
+        ApiScope::QuizzesWrite,
+        ApiScope::ReviewsWrite,
+        ApiScope::VideosWrite,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::QuizzesWrite => "quizzes:write",
             Self::ReviewsWrite => "reviews:write",
+            Self::VideosWrite => "videos:write",
         }
     }
 
@@ -89,8 +97,8 @@ mod tests {
 
     #[test]
     fn scopes_round_trip() {
-        let s = join_scopes(&[ApiScope::QuizzesWrite, ApiScope::ReviewsWrite]);
-        assert_eq!(s, "quizzes:write,reviews:write");
+        let s = join_scopes(ApiScope::ALL);
+        assert_eq!(s, "quizzes:write,reviews:write,videos:write");
         assert_eq!(parse_scopes(&s), ApiScope::ALL);
         assert_eq!(
             parse_scopes("bogus,reviews:write"),

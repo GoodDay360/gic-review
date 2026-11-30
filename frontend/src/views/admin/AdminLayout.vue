@@ -16,6 +16,7 @@ const links = computed(() => [
     label: 'Interactive reviews',
     icon: 'mdi-book-open-page-variant-outline',
   },
+  { to: '/admin/videos', label: 'Videos', icon: 'mdi-youtube' },
   { to: '/admin/categories', label: 'Categories', icon: 'mdi-layers-outline' },
   { to: '/admin/subjects', label: 'Subjects', icon: 'mdi-folder-outline' },
   { to: '/admin/api-key', label: 'API key', icon: 'mdi-key-variant' },

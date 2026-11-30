@@ -9,6 +9,7 @@ use gic_review_api::{
     routes,
     state::AppState,
     storage::Storage,
+    youtube::YouTube,
 };
 use sqlx::mysql::MySqlPoolOptions;
 use tokio::sync::Semaphore;
@@ -79,6 +80,15 @@ async fn main() -> anyhow::Result<()> {
         }
     );
     let image_upload_slots = Arc::new(Semaphore::new(config.max_concurrent_image_uploads));
+    let youtube = Arc::new(YouTube::new(&config));
+    tracing::info!(
+        "video uploads to YouTube {}",
+        if youtube.can_upload() {
+            "enabled"
+        } else {
+            "disabled (YOUTUBE_* not set)"
+        }
+    );
     let state = AppState {
         db,
         storage: Storage::new(&config),
@@ -86,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
         login_limiter: RateLimiter::new(5, Duration::from_secs(60)),
         image_upload_slots,
         cache,
+        youtube,
     };
     let run_cleanup = state.config.is_production();
     let cleanup_state = state.clone();

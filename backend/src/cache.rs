@@ -86,6 +86,11 @@ impl ResponseCache {
     }
 }
 
+/// Response extension for a successful editor write that changed nothing students can see
+/// (e.g. one piece of a video upload): the cache is then kept.
+#[derive(Clone, Copy)]
+pub struct KeepCache;
+
 fn is_anonymous(req: &Request) -> bool {
     if req.headers().contains_key(header::AUTHORIZATION) {
         return false;
@@ -114,7 +119,10 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     // Writes through the editor API clear the cache once they succeed.
     if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
         let response = next.run(req).await;
-        if path.starts_with("/api/admin/") && response.status().is_success() {
+        if path.starts_with("/api/admin/")
+            && response.status().is_success()
+            && response.extensions().get::<KeepCache>().is_none()
+        {
             cache.invalidate_all();
         }
         return response;

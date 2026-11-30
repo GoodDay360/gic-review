@@ -63,7 +63,7 @@ impl PageQuery {
     }
 }
 
-/// Filters for the manager lists (`/admin/quizzes`, `/admin/reviews`). Without `category_id`,
+/// Filters for the manager lists (`/admin/quizzes`, `/admin/reviews`, `/admin/videos`). Without `category_id`,
 /// `search`, `offset` and `limit` the endpoint returns a plain array (older clients, API keys);
 /// with any of them it returns one `Page` (max 20 items).
 #[derive(Debug, Deserialize, Default)]
@@ -137,6 +137,7 @@ pub struct SubjectDto {
     pub has_review: bool,
     pub review_count: i64,
     pub quiz_count: i64,
+    pub video_count: i64,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -147,6 +148,7 @@ impl SubjectDto {
         category: &CategoryRow,
         review_count: i64,
         quiz_count: i64,
+        video_count: i64,
     ) -> Self {
         Self {
             id: r.id,
@@ -161,6 +163,7 @@ impl SubjectDto {
             has_review: review_count > 0,
             review_count,
             quiz_count,
+            video_count,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -227,6 +230,79 @@ impl ReviewDto {
             slug: r.slug,
             r2_key: r.r2_key,
             url,
+            sort_order: r.sort_order,
+            is_published: r.is_published,
+            created_by_name: r.created_by_name,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+// ---------- Videos ----------
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct VideoRow {
+    pub id: i64,
+    pub subject_id: i64,
+    pub title: String,
+    pub description: Option<String>,
+    pub youtube_id: String,
+    pub embed_url: String,
+    pub uploaded_by_site: bool,
+    pub sort_order: i32,
+    pub is_published: bool,
+    pub created_by: Option<i64>,
+    pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
+    /// Display name of the creator (`None` if the account was deleted).
+    pub created_by_name: Option<String>,
+}
+
+/// Column list for SELECTs (a macro so queries stay `&'static str` literals).
+/// The table must not be aliased: the creator subquery refers to `videos`.
+macro_rules! video_columns {
+    () => {
+        "id, subject_id, title, description, youtube_id, embed_url, uploaded_by_site, sort_order, \
+         is_published, created_by, created_at, updated_at, (SELECT u.display_name FROM users u \
+         WHERE u.id = videos.created_by) AS created_by_name"
+    };
+}
+pub(crate) use video_columns;
+
+#[derive(Debug, Serialize)]
+pub struct VideoDto {
+    pub id: i64,
+    pub subject_id: i64,
+    pub title: String,
+    pub description: Option<String>,
+    pub youtube_id: String,
+    /// Privacy-enhanced YouTube embed URL (`youtube-nocookie.com/embed/<id>`).
+    pub embed_url: String,
+    pub watch_url: String,
+    pub thumbnail_url: String,
+    /// Uploaded to the site's channel by the backend (deleting here deletes it on YouTube too).
+    pub uploaded_by_site: bool,
+    pub sort_order: i32,
+    pub is_published: bool,
+    /// Display name of whoever created it ("Created by …"); `None` if that account is gone.
+    pub created_by_name: Option<String>,
+    pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
+}
+
+impl From<VideoRow> for VideoDto {
+    fn from(r: VideoRow) -> Self {
+        Self {
+            id: r.id,
+            subject_id: r.subject_id,
+            title: r.title,
+            description: r.description,
+            watch_url: crate::youtube::watch_url(&r.youtube_id),
+            thumbnail_url: crate::youtube::thumbnail_url(&r.youtube_id),
+            youtube_id: r.youtube_id,
+            embed_url: r.embed_url,
+            uploaded_by_site: r.uploaded_by_site,
             sort_order: r.sort_order,
             is_published: r.is_published,
             created_by_name: r.created_by_name,

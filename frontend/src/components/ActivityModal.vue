@@ -92,6 +92,22 @@ async function share() {
         <span class="font-semibold text-ctp-text">Quiz</span>
         <span class="text-sm text-ctp-subtext0">Practice with QCM or flashcards.</span>
       </v-card>
+      <v-card
+        tag="button"
+        type="button"
+        hover
+        class="w-full card-lift flex flex-col items-start gap-2 p-5 text-left sm:col-span-2"
+        :disabled="!props.subject.video_count"
+        @click="go('videos')"
+      >
+        <v-avatar color="primary" variant="tonal" rounded="lg">
+          <v-icon icon="mdi-play-circle-outline" />
+        </v-avatar>
+        <span class="font-semibold text-ctp-text">Video</span>
+        <span class="text-sm text-ctp-subtext0">
+          {{ props.subject.video_count ? 'Watch the lesson videos.' : 'Coming soon' }}
+        </span>
+      </v-card>
     </div>
   </BaseModal>
 </template>

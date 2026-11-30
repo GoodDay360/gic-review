@@ -16,8 +16,8 @@ use crate::{
     auth::MaybeEditor,
     error::{AppError, AppResult},
     models::{
-        CategoryRow, Page, PageQuery, ReviewDto, ReviewRow, SubjectDto, SubjectRow,
-        category_columns, review_columns, subject_columns,
+        CategoryRow, Page, PageQuery, ReviewDto, ReviewRow, SubjectDto, SubjectRow, VideoDto,
+        VideoRow, category_columns, review_columns, subject_columns, video_columns,
     },
     repo,
     state::AppState,
@@ -36,6 +36,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/categories/{slug}/subjects/{subject}/quizzes",
             get(list_quizzes),
+        )
+        .route(
+            "/categories/{slug}/subjects/{subject}/videos",
+            get(list_videos),
         )
         // Legacy (pre per-category slugs): only works while the slug is used by one category.
         .route("/subjects/{slug}", get(get_subject_legacy))
@@ -66,13 +70,15 @@ struct SubjectStats {
     // MySQL returns EXISTS/COUNT as BIGINT, so decode as integers.
     review_count: i64,
     quiz_count: i64,
+    video_count: i64,
 }
 
 async fn subject_stats(state: &AppState) -> AppResult<Vec<SubjectStats>> {
     Ok(sqlx::query_as(
         "SELECT s.id, \
            (SELECT COUNT(*) FROM interactive_reviews r WHERE r.subject_id = s.id AND r.is_published = TRUE) AS review_count, \
-           (SELECT COUNT(*) FROM quizzes z WHERE z.subject_id = s.id AND z.is_published = TRUE) AS quiz_count \
+           (SELECT COUNT(*) FROM quizzes z WHERE z.subject_id = s.id AND z.is_published = TRUE) AS quiz_count, \
+           (SELECT COUNT(*) FROM videos v WHERE v.subject_id = s.id AND v.is_published = TRUE) AS video_count \
          FROM subjects s",
     )
     .fetch_all(&state.db)
@@ -119,6 +125,7 @@ async fn subjects_from_rows(state: &AppState, rows: Vec<SubjectRow>) -> AppResul
                     category,
                     s.map_or(0, |s| s.review_count),
                     s.map_or(0, |s| s.quiz_count),
+                    s.map_or(0, |s| s.video_count),
                 ),
             ))
         })
@@ -315,6 +322,56 @@ async fn reviews_of(
         .map(|r| ReviewDto::from_row(r, &state.storage))
         .collect();
     Ok(Json(Page { items, has_more }).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct VideoQuery {
+    search: Option<String>,
+    /// Only this video (for a direct link to it).
+    id: Option<i64>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// Published videos of a subject, paged (`Page`, max 20), searched by title or description.
+async fn list_videos(
+    State(state): State<AppState>,
+    Path(p): Path<SubjectPath>,
+    Query(q): Query<VideoQuery>,
+) -> AppResult<Json<Page<VideoDto>>> {
+    let subject = find_subject(&state, Some(&p.slug), &p.subject).await?;
+    let page = PageQuery {
+        search: q.search,
+        slug: None,
+        offset: q.offset,
+        limit: q.limit,
+    };
+    let pattern = page.search().map(|s| format!("%{s}%"));
+    let limit = page.limit();
+    let mut rows: Vec<VideoRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        video_columns!(),
+        " FROM videos WHERE subject_id = ? AND is_published = TRUE \
+         AND (? IS NULL OR id = ?) \
+         AND (? IS NULL OR title LIKE ? OR COALESCE(description, '') LIKE ?) \
+         ORDER BY sort_order, title, id LIMIT ? OFFSET ?"
+    ))
+    .bind(subject.id)
+    .bind(q.id)
+    .bind(q.id)
+    .bind(pattern.as_deref())
+    .bind(pattern.as_deref())
+    .bind(pattern.as_deref())
+    .bind(limit + 1)
+    .bind(page.offset())
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    Ok(Json(Page {
+        items: rows.into_iter().map(VideoDto::from).collect(),
+        has_more,
+    }))
 }
 
 async fn quizzes_of(

@@ -36,6 +36,12 @@ pub enum AppError {
     PayloadTooLarge(String),
     #[error("{0}")]
     UnsupportedMediaType(String),
+    /// A feature that needs server configuration that is missing.
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// An outside service (YouTube) failed or refused the request.
+    #[error("{0}")]
+    Upstream(String),
     #[error("too many attempts, please wait a minute and try again")]
     TooManyRequests,
     #[error("internal server error")]
@@ -62,6 +68,8 @@ impl AppError {
             Self::UnsupportedMediaType(_) => {
                 (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
             }
+            Self::ServiceUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "not_configured"),
+            Self::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream_error"),
             Self::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         }

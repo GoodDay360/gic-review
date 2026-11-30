@@ -3,7 +3,10 @@ use std::sync::Arc;
 use sqlx::MySqlPool;
 use tokio::sync::Semaphore;
 
-use crate::{cache::ResponseCache, config::Config, rate_limit::RateLimiter, storage::Storage};
+use crate::{
+    cache::ResponseCache, config::Config, rate_limit::RateLimiter, storage::Storage,
+    youtube::YouTube,
+};
 
 /// Shared application state, available to handlers through Axum's `State` extractor.
 #[derive(Clone)]
@@ -17,4 +20,6 @@ pub struct AppState {
     pub image_upload_slots: Arc<Semaphore>,
     /// Public read-API response cache (see `cache`).
     pub cache: ResponseCache,
+    /// YouTube Data API client (video uploads and deletes).
+    pub youtube: Arc<YouTube>,
 }

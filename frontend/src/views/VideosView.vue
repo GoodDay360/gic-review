@@ -1,0 +1,303 @@
+<script setup lang="ts">
+/**
+ * A subject's videos (hosted on YouTube). The list opens a player for `?v=<id>`, so a
+ * video has its own shareable link. Only YouTube embed URLs are ever put in the iframe.
+ */
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import { api, errorMessage } from '@/api/client'
+import type { Page, Subject, Video } from '@/api/types'
+import EmptyState from '@/components/EmptyState.vue'
+import InfiniteScrollSentinel from '@/components/InfiniteScrollSentinel.vue'
+import SearchBar from '@/components/SearchBar.vue'
+import SkeletonBlock from '@/components/SkeletonBlock.vue'
+import { useAsync } from '@/composables/useAsync'
+import { useInfiniteSearch } from '@/composables/useInfiniteSearch'
+import { subjectApiPath } from '@/utils/subjectPaths'
+
+const props = defineProps<{ categorySlug: string; subjectSlug: string }>()
+const apiPath = computed(() => subjectApiPath(props.categorySlug, props.subjectSlug))
+const route = useRoute()
+const router = useRouter()
+const directVideo = ref<Video | null>(null)
+const directVideoError = ref<string | null>(null)
+
+const {
+  data: subject,
+  loading,
+  error,
+  run,
+} = useAsync(() => api.get<Subject>(apiPath.value), null as Subject | null)
+const {
+  search,
+  items: videos,
+  loading: videosLoading,
+  loadingMore,
+  hasMore,
+  error: videosError,
+  loadMore,
+  retry,
+  reset,
+} = useInfiniteSearch<Video>((search, offset, limit) => {
+  const query = new URLSearchParams({ search, offset: String(offset), limit: String(limit) })
+  return api.get<Page<Video>>(`${apiPath.value}/videos?${query}`)
+})
+watch(apiPath, () => {
+  if (search.value) search.value = ''
+  else reset()
+  run()
+})
+onMounted(run)
+
+const selectedId = computed(() => {
+  const v = Number(route.query.v)
+  return Number.isSafeInteger(v) && v > 0 ? v : null
+})
+const selected = computed<Video | null>(
+  () => videos.value.find((x) => x.id === selectedId.value) ?? directVideo.value,
+)
+// A direct link to a video that isn't in the loaded page: fetch just that one.
+watch(
+  () => [apiPath.value, selectedId.value] as const,
+  async ([path, id]) => {
+    directVideo.value = null
+    directVideoError.value = null
+    if (id === null || videos.value.some((v) => v.id === id)) return
+    const query = new URLSearchParams({ id: String(id), offset: '0', limit: '1' })
+    try {
+      const page = await api.get<Page<Video>>(`${path}/videos?${query}`)
+      if (selectedId.value !== id) return
+      directVideo.value = page.items[0] ?? null
+      if (!directVideo.value) directVideoError.value = 'This video is not available.'
+    } catch (err) {
+      if (selectedId.value === id) directVideoError.value = errorMessage(err)
+    }
+  },
+  { immediate: true },
+)
+
+/** Only YouTube embed URLs go into the iframe. */
+const safeEmbed = computed(() => {
+  const url = selected.value?.embed_url
+  if (!url) return null
+  try {
+    const u = new URL(url)
+    const ok =
+      u.protocol === 'https:' &&
+      ['www.youtube-nocookie.com', 'www.youtube.com'].includes(u.hostname) &&
+      u.pathname.startsWith('/embed/')
+    return ok ? `${url}?rel=0&modestbranding=1` : null
+  } catch {
+    return null
+  }
+})
+
+/** Other videos of the subject, shown under the player. */
+const upNext = computed(() => videos.value.filter((v) => v.id !== selected.value?.id))
+
+function open(v: Video) {
+  router.push({ query: { v: String(v.id) } })
+}
+</script>
+
+<template>
+  <div class="mx-auto max-w-6xl px-4 py-6">
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+      <v-btn
+        v-if="selectedId !== null"
+        variant="text"
+        prepend-icon="mdi-arrow-left"
+        :to="{ query: {} }"
+        class="-ml-3"
+        >All videos</v-btn
+      >
+      <v-btn
+        v-else
+        variant="text"
+        prepend-icon="mdi-arrow-left"
+        :to="subject ? `/categories/${subject.category_slug}` : '/'"
+        class="-ml-3"
+        >{{ subject ? `${subject.category_name} subjects` : 'Home' }}</v-btn
+      >
+      <h1 class="text-xl font-bold text-ctp-text sm:text-2xl">
+        {{ subject?.name ?? 'Videos' }}
+        <span class="font-normal text-ctp-subtext0">· Videos</span>
+      </h1>
+    </div>
+
+    <SkeletonBlock v-if="loading && !subject" class="aspect-video w-full" />
+    <EmptyState
+      v-else-if="error && !subject"
+      title="Couldn't load videos"
+      :message="error"
+      icon="mdi-alert-outline"
+    >
+      <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" @click="run"
+        >Try again</v-btn
+      >
+    </EmptyState>
+
+    <!-- Player -->
+    <template v-else-if="selectedId !== null">
+      <EmptyState
+        v-if="directVideoError"
+        title="Couldn't load this video"
+        :message="directVideoError"
+        icon="mdi-alert-outline"
+      />
+      <SkeletonBlock v-else-if="!selected" class="aspect-video w-full" />
+      <template v-else>
+        <div
+          class="animate__animated animate__fadeIn aspect-video w-full overflow-hidden rounded-xl border border-ctp-surface0 bg-black"
+        >
+          <iframe
+            v-if="safeEmbed"
+            :key="safeEmbed"
+            :src="safeEmbed"
+            :title="selected.title"
+            class="h-full w-full"
+            allow="
+              accelerometer;
+              autoplay;
+              clipboard-write;
+              encrypted-media;
+              gyroscope;
+              picture-in-picture;
+              web-share;
+            "
+            referrerpolicy="strict-origin-when-cross-origin"
+            allowfullscreen
+          />
+          <EmptyState
+            v-else
+            title="This video cannot be displayed"
+            message="Its link is not a YouTube embed."
+            icon="mdi-alert-outline"
+          />
+        </div>
+        <div class="mt-4 space-y-1">
+          <h2 class="text-lg font-semibold text-ctp-text">{{ selected.title }}</h2>
+          <p v-if="selected.created_by_name" class="text-xs text-ctp-overlay1">
+            Created by {{ selected.created_by_name }}
+          </p>
+          <p v-if="selected.description" class="whitespace-pre-line pt-2 text-sm text-ctp-subtext0">
+            {{ selected.description }}
+          </p>
+        </div>
+        <template v-if="upNext.length">
+          <h3 class="mt-8 mb-3 text-sm font-semibold uppercase tracking-wide text-ctp-subtext0">
+            More videos
+          </h3>
+          <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <li v-for="v in upNext" :key="v.id">
+              <v-card
+                tag="button"
+                type="button"
+                hover
+                class="card-lift group flex w-full flex-col overflow-hidden text-left"
+                @click="open(v)"
+              >
+                <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
+                  <img
+                    :src="v.thumbnail_url"
+                    alt=""
+                    loading="lazy"
+                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                </div>
+                <span class="p-3 text-sm font-medium text-ctp-text group-hover:text-ctp-accent">
+                  {{ v.title }}
+                </span>
+              </v-card>
+            </li>
+          </ul>
+        </template>
+      </template>
+    </template>
+
+    <!-- List -->
+    <template v-else>
+      <SearchBar v-model="search" class="mb-5" label="Search videos" placeholder="Search videos…" />
+      <div
+        v-if="videosLoading && videos.length === 0"
+        class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+      >
+        <SkeletonBlock v-for="i in 3" :key="i" class="aspect-video" />
+      </div>
+      <EmptyState
+        v-else-if="videosError && videos.length === 0"
+        title="Couldn't load videos"
+        :message="videosError"
+        icon="mdi-alert-outline"
+      >
+        <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" @click="retry"
+          >Try again</v-btn
+        >
+      </EmptyState>
+      <EmptyState
+        v-else-if="videos.length === 0"
+        :title="search ? 'No matching videos' : 'Coming soon'"
+        :message="search ? 'Try another search.' : 'There are no videos for this subject yet.'"
+        icon="mdi-play-circle-outline"
+      />
+      <template v-else>
+        <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <li
+            v-for="(v, i) in videos"
+            :key="v.id"
+            data-aos="fade-up"
+            :data-aos-delay="(i % 3) * 70"
+          >
+            <v-card
+              tag="button"
+              type="button"
+              hover
+              class="card-lift group flex h-full w-full flex-col overflow-hidden text-left"
+              @click="open(v)"
+            >
+              <div class="relative aspect-video w-full overflow-hidden bg-ctp-surface0">
+                <img
+                  :src="v.thumbnail_url"
+                  alt=""
+                  loading="lazy"
+                  class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                />
+                <span
+                  class="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/25"
+                >
+                  <v-icon
+                    icon="mdi-play-circle"
+                    size="52"
+                    class="text-white opacity-80 drop-shadow transition-transform group-hover:scale-110"
+                  />
+                </span>
+              </div>
+              <div class="flex flex-1 flex-col gap-1 p-4">
+                <h3 class="font-semibold text-ctp-text group-hover:text-ctp-accent">
+                  {{ v.title }}
+                </h3>
+                <p v-if="v.description" class="line-clamp-2 text-sm text-ctp-subtext0">
+                  {{ v.description }}
+                </p>
+                <p
+                  v-if="v.created_by_name"
+                  class="mt-auto flex items-center gap-1 pt-1 text-xs text-ctp-overlay1"
+                >
+                  <v-icon icon="mdi-account-outline" size="14" /> Created by
+                  {{ v.created_by_name }}
+                </p>
+              </div>
+            </v-card>
+          </li>
+        </ul>
+        <InfiniteScrollSentinel
+          :has-more="hasMore"
+          :loading="loadingMore"
+          :error="videosError"
+          @load-more="videosError ? retry() : loadMore()"
+        />
+      </template>
+    </template>
+  </div>
+</template>

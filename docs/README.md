@@ -1,7 +1,7 @@
-# Let an AI create quizzes and interactive reviews for you
+# Let an AI create quizzes, interactive reviews and videos for you
 
 You can give an AI assistant (ChatGPT, Claude, Gemini, …) your course material, for example a few
-PDF files, and let it create **quizzes** and **interactive reviews** in GIC Review for you,
+PDF files, and let it create **quizzes** and **interactive reviews** (and add **videos**) in GIC Review for you,
 through the API.
 
 ## What you need
@@ -9,9 +9,9 @@ through the API.
 | What | Where to get it |
 |---|---|
 | **API base URL** | `https://gic-review.onrender.com/api` |
-| **API key** | Dashboard → **API key** → *Create API key*. Tick `quizzes:write` and/or `reviews:write`, and pick a short expiry. It is shown only once, so copy it. |
+| **API key** | Dashboard → **API key** → *Create API key*. Tick `quizzes:write`, `reviews:write` and/or `videos:write`, and pick a short expiry. It is shown only once, so copy it. |
 | **Category** and **subject** | Dashboard → **Categories** / **Subjects**. They must already exist (only humans can create them), and they must be yours or shared with you. Use their *slug* (the short name in the link, e.g. `i4` and `hci`). |
-| **The two guides** | [`AI-HOW-ADD-QUIZ.md`](AI-HOW-ADD-QUIZ.md) and [`AI-HOW-ADD-INTERACTIVE-REVIEW.md`](AI-HOW-ADD-INTERACTIVE-REVIEW.md) in this folder. They tell the AI exactly which API calls to make. |
+| **The guides** | [`AI-HOW-ADD-QUIZ.md`](AI-HOW-ADD-QUIZ.md), [`AI-HOW-ADD-INTERACTIVE-REVIEW.md`](AI-HOW-ADD-INTERACTIVE-REVIEW.md) and, for videos, [`AI-HOW-ADD-VIDEO.md`](AI-HOW-ADD-VIDEO.md) in this folder. They tell the AI exactly which API calls to make. |
 
 ### Giving the guides to the AI
 
@@ -21,10 +21,11 @@ The AI must be able to read the two guides. Either:
 - **Link them**, if this repository is public, using the *raw* file links:
   - `https://raw.githubusercontent.com/GoodDay360/gic-review/main/docs/AI-HOW-ADD-QUIZ.md`
   - `https://raw.githubusercontent.com/GoodDay360/gic-review/main/docs/AI-HOW-ADD-INTERACTIVE-REVIEW.md`
+  - `https://raw.githubusercontent.com/GoodDay360/gic-review/main/docs/AI-HOW-ADD-VIDEO.md`
 
   A link to a **private** repository won't work: the AI can't open it.
 
-## Prompt template
+## Prompt template: quizzes and interactive reviews
 
 Attach your lesson files (and the two guides), then send:
 
@@ -56,10 +57,49 @@ specific number of questions, another language, or let it publish directly.
 Tip: the server can take up to a minute to wake up after being idle (free hosting). If the AI
 reports a timeout on its first request, tell it to simply try again.
 
+## Prompt template: videos
+
+Videos are separate from quizzes and reviews: use this prompt on its own, with a key that has
+`videos:write`. The AI either uploads your video files (the server sends them to the site's
+YouTube channel) or adds videos that are already on YouTube by their link.
+
+Video files are large, so for uploads use an AI that can read files on your computer and run
+code (for example Claude Code or another coding agent), and give it the file paths. A normal
+chat window usually can't take a video file. For YouTube links, any AI works.
+
+```text
+API base URL: https://gic-review.onrender.com/api
+API key: <your-api-key>
+Category: <category-slug>        (e.g. i4)
+Subject: <subject-slug>  (e.g. hci)
+
+Add these videos to the subject in GIC Review.
+
+Follow the instructions from:
+https://github.com/GoodDay360/gic-review/blob/main/docs/AI-HOW-ADD-VIDEO.md
+
+Videos to upload (files on my computer):
+- /path/to/lecture-1.mp4 → title: <title>
+- /path/to/lecture-2.mp4 → title: <title>
+
+Videos already on YouTube (add by link):
+- https://www.youtube.com/watch?v=<id> → title: <title, or leave empty to use the YouTube title>
+
+- Give each video a short description of what it covers.
+- Order them as listed (sort_order 1, 2, 3, …).
+- If file uploads aren't available on the server, stop and tell me instead of guessing.
+- Keep everything unpublished (draft). I will check and publish them myself.
+- When you are done, tell me the video IDs and titles.
+```
+
+Delete the list you don't need. YouTube may take a few minutes to process a new upload before
+it plays; that's normal. All managers share a daily YouTube upload limit (about 6 uploads a
+day). Adding videos by link doesn't count towards it.
+
 ## After the AI is done
 
 1. Open the dashboard: the new quiz is under **Quizzes**, the review under **Interactive
-   reviews**, both as drafts.
+   reviews**, videos under **Videos**, all as drafts.
 2. Check them with **Preview** / *Play*, fix anything you don't like, then click **Publish**.
 
 ## Keep your API key safe

@@ -81,6 +81,13 @@ const router = createRouter({
       props: true,
       meta: { title: 'Quizzes' },
     },
+    {
+      path: '/categories/:categorySlug/:subjectSlug/videos',
+      name: 'videos',
+      component: () => import('@/views/VideosView.vue'),
+      props: true,
+      meta: { title: 'Videos' },
+    },
     // Old links: redirect to the per-category URLs above.
     {
       path: '/subjects/:subjectSlug/review',
@@ -138,6 +145,12 @@ const router = createRouter({
           name: 'admin-reviews',
           component: () => import('@/views/admin/AdminReviewsView.vue'),
           meta: { requiresEditor: true, title: 'Interactive reviews' },
+        },
+        {
+          path: 'videos',
+          name: 'admin-videos',
+          component: () => import('@/views/admin/AdminVideosView.vue'),
+          meta: { requiresEditor: true, title: 'Videos' },
         },
         {
           path: 'api-key',

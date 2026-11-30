@@ -46,6 +46,19 @@ pub struct Config {
     /// In-memory response cache size in bytes (0 = disabled).
     pub cache_max_bytes: u64,
     pub cache_ttl_seconds: u64,
+
+    /// YouTube Data API credentials (OAuth client + refresh token of the site's channel).
+    /// `None` when not set: uploading video files is then disabled (linking still works).
+    pub youtube: Option<YouTubeCredentials>,
+    /// `unlisted` (default) or `public`: privacy of videos the site uploads.
+    pub youtube_privacy_status: String,
+}
+
+#[derive(Clone)]
+pub struct YouTubeCredentials {
+    pub client_id: String,
+    pub client_secret: String,
+    pub refresh_token: String,
 }
 
 // Hand-written Debug so secrets can never end up in logs by accident.
@@ -65,6 +78,8 @@ impl fmt::Debug for Config {
                 "max_concurrent_image_uploads",
                 &self.max_concurrent_image_uploads,
             )
+            .field("youtube_configured", &self.youtube.is_some())
+            .field("youtube_privacy_status", &self.youtube_privacy_status)
             .finish_non_exhaustive()
     }
 }
@@ -145,6 +160,37 @@ impl Config {
             optional("MAX_CONCURRENT_IMAGE_UPLOADS").unwrap_or_else(|| "5".into());
         let cache_mb_raw = optional("CACHE_MAX_MB").unwrap_or_else(|| "32".into());
         let cache_ttl_raw = optional("CACHE_TTL_SECONDS").unwrap_or_else(|| "300".into());
+        let youtube_privacy_status = optional("YOUTUBE_PRIVACY_STATUS")
+            .unwrap_or_else(|| "unlisted".into())
+            .to_ascii_lowercase();
+        if !matches!(youtube_privacy_status.as_str(), "unlisted" | "public") {
+            errors.push(format!(
+                "YOUTUBE_PRIVACY_STATUS must be 'unlisted' or 'public' (got '{youtube_privacy_status}'); \
+                 private videos cannot be embedded"
+            ));
+        }
+        let youtube = match (
+            optional("YOUTUBE_CLIENT_ID"),
+            optional("YOUTUBE_CLIENT_SECRET"),
+            optional("YOUTUBE_REFRESH_TOKEN"),
+        ) {
+            (Some(client_id), Some(client_secret), Some(refresh_token)) => {
+                Some(YouTubeCredentials {
+                    client_id,
+                    client_secret,
+                    refresh_token,
+                })
+            }
+            (None, None, None) => None,
+            _ => {
+                errors.push(
+                    "set all of YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and YOUTUBE_REFRESH_TOKEN, \
+                     or none of them (video uploads disabled)"
+                        .into(),
+                );
+                None
+            }
+        };
 
         let db_ssl_required = db_ssl_required_from_env().unwrap_or_else(|e| {
             errors.push(e);
@@ -223,6 +269,8 @@ impl Config {
             max_concurrent_image_uploads: max_uploads,
             cache_max_bytes: cache_max_mb * 1024 * 1024,
             cache_ttl_seconds: cache_ttl,
+            youtube,
+            youtube_privacy_status,
         })
     }
 }

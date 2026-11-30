@@ -178,7 +178,7 @@ async fn create_key(
     }
     if scopes.is_empty() {
         return Err(AppError::Validation(
-            "scopes: choose at least one of quizzes:write, reviews:write".into(),
+            "scopes: choose at least one of quizzes:write, reviews:write, videos:write".into(),
         ));
     }
     if let Some(days) = body.expires_in_days

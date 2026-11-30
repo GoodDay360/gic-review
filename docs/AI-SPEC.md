@@ -10,9 +10,9 @@
 3. **Removing a feature:** remove its line here and say so in the commit message. Never delete a
    feature line silently.
 4. Keep schema, endpoints, run steps and known limitations here accurate when they change.
-5. If a change affects how quizzes or interactive reviews are added (schema, JSON import format,
-   image fields, quiz modes, HTML rules, API keys), also update `docs/AI-HOW-ADD-QUIZ.md` and/or
-   `docs/AI-HOW-ADD-INTERACTIVE-REVIEW.md`.
+5. If a change affects how quizzes, interactive reviews or videos are added (schema, JSON import
+   format, image fields, quiz modes, HTML rules, video upload protocol, API keys), also update
+   `docs/AI-HOW-ADD-QUIZ.md`, `docs/AI-HOW-ADD-INTERACTIVE-REVIEW.md` and/or `docs/AI-HOW-ADD-VIDEO.md`.
 6. Add a dated entry to the **Changelog** at the bottom of this file.
 
 ---
@@ -20,9 +20,9 @@
 ## Summary
 
 GIC Review is an exam-review website. Students pick a subject, then open its **Interactive Review**
-(a static HTML page in a sandboxed iframe) or practise with **Quizzes** in **QCM** or **Flashcard**
-mode, without logging in. **Managers** create the content in the dashboard or through the API with
-their personal **API key** (how AI assistants add quizzes and reviews). **Admins** have every manager
+(a static HTML page in a sandboxed iframe), watch its **Videos** (YouTube embeds) or practise with
+**Quizzes** in **QCM** or **Flashcard** mode, without logging in. **Managers** create the content in the dashboard or through the API with
+their personal **API key** (how AI assistants add quizzes, reviews and videos). **Admins** have every manager
 permission on all content, plus account, API key, category and subject management and image cleanup.
 
 Stack: Vue 3 + TypeScript + Vite + Vuetify 4 (components, `@mdi/font` icons) + Tailwind CSS 4 (layout/utilities) + AOS + animate.css + Pinia + Vue Router (**Bun**) in `frontend/`;
@@ -48,6 +48,46 @@ Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo
 (DB tests use `DB_*` from `backend/.env` with the `DB_TEST_NAME` database; skipped when empty), `bun run lint`, `bun run format:check`,
 `bun run build`.
 
+### Videos: YouTube setup
+
+Videos can always be added by pasting a YouTube link. To also let managers **upload video files**
+from the dashboard (or AI clients through the API), give the backend the YouTube account it should
+upload to. **Every manager uploads to this one channel**: managers never see the Google login, the
+backend's access rules decide who may add and delete which video.
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → create a project → **APIs & Services →
+   Library** → enable **YouTube Data API v3**.
+2. **Google Auth Platform / OAuth consent screen**: user type *External*, any app name, your email.
+   Under *Data access* add the scope `https://www.googleapis.com/auth/youtube`. Under *Audience*
+   click **Publish app** (status *In production*). In *Testing* status Google expires the refresh
+   token after 7 days. The app doesn't need Google's verification for your own channel; you only
+   see an "unverified app" warning once, when you sign in at step 4.
+3. **Clients → Create client** → type **Web application** → authorised redirect URI
+   `https://developers.google.com/oauthplayground`. Copy the client ID and secret.
+4. Open the [OAuth 2.0 Playground](https://developers.google.com/oauthplayground) → ⚙ → tick **Use
+   your own OAuth credentials** → paste the client ID and secret. In step 1 type the scope
+   `https://www.googleapis.com/auth/youtube` → **Authorize APIs** → sign in with the Google account
+   that owns the channel (pick the channel if asked) → **Exchange authorization code for tokens** →
+   copy the **refresh token**.
+5. Set in `backend/.env` (and in the hosting platform's environment): `YOUTUBE_CLIENT_ID`,
+   `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, optionally `YOUTUBE_PRIVACY_STATUS`
+   (`unlisted` default, or `public`). Restart: the log says `video uploads to YouTube enabled`, and
+   the dashboard's Videos page offers *Upload file*.
+
+Know before relying on uploads:
+
+- **Audit:** YouTube locks videos uploaded through an **unaudited** API project (any project
+  created after 28 July 2020) to **private**, and private videos can't be embedded. To lift it,
+  submit the free [YouTube API Services audit form](https://support.google.com/youtube/contact/yt_api_form).
+  Until it is approved, upload in YouTube Studio (as *unlisted*) and add the video by its link.
+- **Quota:** a project gets 10,000 units a day; an upload costs about 1,600 (≈ 6 uploads a day for
+  all managers together), a delete 50, a link 0. The API answers `502 upstream_error` with a
+  "quota used up" message when it runs out; it resets daily (Pacific time).
+- **Memory and disk:** the browser sends the file in 4 MiB pieces and the backend streams each one
+  straight to the YouTube upload session (`youtube.rs`, `routes/videos.rs`), so the server needs
+  no RAM or disk for the file: any size YouTube accepts (256 GB) works on a 512 MB instance.
+- A new upload plays once YouTube has processed it (usually a few minutes).
+
 ---
 
 ## Features
@@ -63,7 +103,8 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Category picker first: Home shows category cards (`I3`, `I4`, any custom name) from `GET /api/categories`, last opened category highlighted
 - ✅ Category page `/categories/:categorySlug` lists that category's subjects; subject pages link back to their category
 - ✅ Only one seeded subject: Human Computer Interaction (`hci`), in the default category "General" (renamable)
-- ✅ Activity modal per subject (Interactive Review / Quiz); review shown disabled with "Coming soon" when there is none
+- ✅ Activity modal per subject (Interactive Review / Quiz / Video); review and video shown disabled with "Coming soon" when there are none
+- ✅ Videos page per subject (`/categories/:category/:subject/videos`): published videos as thumbnail cards with search and infinite scroll; `?v=<id>` opens the YouTube player (`youtube-nocookie.com` embed, only YouTube embed URLs accepted) with title, description, creator and the subject's other videos; subject cards show the video count
 - ✅ Interactive review page: list when there are several, sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) loaded from the R2 domain, back button
 - ✅ Review theme sync via `postMessage({ type: 'gic-theme', flavor, accent })`
 - ✅ Per-review scroll position saved in browser `localStorage` and restored through the sandbox-safe `postMessage` bridge; review HTML must implement the scroll protocol
@@ -93,8 +134,9 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Images uploaded in an editor session that end up unused are deleted again
 - ✅ Preview of a question exactly as students see it, in QCM and Flashcard mode
 - ✅ Interactive reviews (manager): upload `.html`, set title/slug/order/published, replace (same URL), delete
+- ✅ Videos (manager, Dashboard → Videos): many per subject. **Upload file**: the backend sends it to the site's YouTube channel (YouTube Data API v3, one channel for everyone, `YOUTUBE_*` env) through a resumable session, chunk by chunk: the browser sends 4 MiB pieces and the backend streams each one to YouTube without buffering (no RAM/disk for the file, any size up to 256 GB, resumes after a failed piece, progress bar, cancel). **YouTube link**: add an existing public/unlisted video (checked via oEmbed, title taken from YouTube when empty). Edit title/description/subject/order/published (site only), publish toggle, delete (site-uploaded videos are deleted on YouTube too, optional "keep on YouTube"). Same ownership/sharing rules as quizzes and reviews
 - ✅ Bulk import (manager): paste or upload JSON, "Load HCI sample"
-- ✅ External API guides for AI clients without code access (`AI-HOW-ADD-QUIZ.md`, `AI-HOW-ADD-INTERACTIVE-REVIEW.md`: self-contained; quick start, numbered endpoint list, step-by-step PDF recipe with curl, per-endpoint details, full schema/template, errors; every documented call verified against the live API) and a developer guide `DEV-ADD-QUIZ-MODE.md`
+- ✅ External API guides for AI clients without code access (`AI-HOW-ADD-QUIZ.md`, `AI-HOW-ADD-INTERACTIVE-REVIEW.md`, `AI-HOW-ADD-VIDEO.md`: self-contained; quick start, numbered endpoint list, step-by-step PDF recipe with curl, per-endpoint details, full schema/template, errors; every documented call verified against the live API) and a developer guide `DEV-ADD-QUIZ-MODE.md`
 - ✅ Manager API key page: create one key (shown once with copy button and curl examples), choose permissions and expiry, last-used time, regenerate, revoke
 - ✅ Managers (admin only): create, reset password, activate/deactivate, delete
 - ✅ API keys overview (admin only): every manager's keys with owner, prefix, scopes, dates and status; filter; revoke
@@ -109,7 +151,7 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Argon2id password hashing
 - ✅ JWT session in an httpOnly, SameSite=Strict cookie, Secure in production, expiry from `JWT_EXPIRES_IN_HOURS`
 - ✅ Role and `is_active` re-checked from the DB on every authenticated request (deactivation is immediate, for sessions and API keys)
-- ✅ API keys: `gic_` + 64 hex chars, only SHA-256 hash stored, shown once, Bearer auth, max 1 active per manager, scopes `quizzes:write` / `reviews:write`, optional expiry, revocable by owner or admin
+- ✅ API keys: `gic_` + 64 hex chars, only SHA-256 hash stored, shown once, Bearer auth, max 1 active per manager, scopes `quizzes:write` / `reviews:write` / `videos:write`, optional expiry, revocable by owner or admin
 - ✅ API keys refused on session-only endpoints (users, API key management, sharing, subjects, cleanup), so a leaked key cannot escalate
 - ✅ Access checks on every content endpoint (creator, category owner, admin, or shared category/subject; else 404; delete needs full rights → 403 `owner_only`), also for drafts on `GET /quizzes/:id`
 - ✅ Login rate limit (5 attempts / minute / IP)
@@ -153,6 +195,12 @@ subjects            id, category_id → categories (RESTRICT), slug (UNIQUE per 
 interactive_reviews id, subject_id → subjects (RESTRICT), title, slug (UNIQUE per subject), r2_key,
                     sort_order, is_published, created_by NULL → users (SET NULL), images_indexed, created_at, updated_at
 review_images       review_id → interactive_reviews (CASCADE), image_key (indexed), PK (review_id, image_key)
+videos              id, subject_id → subjects (RESTRICT), title, description NULL, youtube_id, embed_url
+                    (youtube-nocookie embed), uploaded_by_site (TRUE = uploaded to the site's channel; deleted there
+                    too), sort_order, is_published, created_by NULL → users (SET NULL), created_at, updated_at
+video_uploads       id CHAR(36), session_url (YouTube resumable session, secret), subject_id → subjects (CASCADE),
+                    title, description NULL, sort_order, is_published, size, received, created_by → users (CASCADE),
+                    created_at (rows older than 7 days are dropped when a new upload starts)
 quizzes             id, subject_id → subjects (RESTRICT), title, description NULL, cover_image_key NULL,
                     is_published, created_by NULL → users (SET NULL), created_at, updated_at
 questions           id, quiz_id → quizzes (CASCADE), position, prompt NULL, image_key NULL,
@@ -166,13 +214,13 @@ category_shares         category_id → categories (CASCADE), user_id → users 
 subject_shares      subject_id → subjects (CASCADE), user_id → users (CASCADE),
                     granted_by NULL → users, created_at, PK (subject_id, user_id)
 api_keys            id, user_id → users (CASCADE), name, key_prefix, key_hash UNIQUE (sha-256 hex),
-                    scopes ('quizzes:write,reviews:write'), expires_at NULL, last_used_at NULL,
+                    scopes ('quizzes:write,reviews:write,videos:write'), expires_at NULL, last_used_at NULL,
                     revoked_at NULL, created_at
 ```
 
 Migrations: `20261118000001_init_schema.sql`, `20261118000002_seed_hci_subject.sql`,
 `20261118000003_api_keys.sql`, `20261118000004_content_shares.sql`, `20261118000005_years.sql` (creates the default category "General"), `20261118000006_year_owners.sql`, `20261118000007_year_subject_shares.sql` (adds category/subject shares, drops the item share tables),
-`20261118000008_session_version.sql`, `20261118000009_admin_env_password.sql`, `20261119000001_rename_years_to_categories.sql` (renames years → categories: tables `categories`, `category_shares`, column `subjects.category_id`), `20261119000002_share_with_all_managers.sql` (adds `categories.shared_with_all`, `subjects.shared_with_all`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
+`20261118000008_session_version.sql`, `20261118000009_admin_env_password.sql`, `20261119000001_rename_years_to_categories.sql` (renames years → categories: tables `categories`, `category_shares`, column `subjects.category_id`), `20261119000002_share_with_all_managers.sql` (adds `categories.shared_with_all`, `subjects.shared_with_all`), `20261130000001_videos.sql` (`videos`, `video_uploads`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
 `reviews/{subject_id}/{uuid}.html`.
 
 ## API endpoints (current, prefix `/api`)
@@ -184,10 +232,11 @@ or admin session only, **A-s** = admin session only, **any** = any session or AP
 |---|---|---|
 | `GET /health` | public | 503 when the DB is down |
 | `GET /categories`, `GET /categories/:slug` | public | categories with `subject_count`; one category with its `subjects` |
-| `GET /subjects[?category=slug]` | public | `category_id`, `category_slug`, `category_name`, `has_review`, `review_count`, `quiz_count` |
+| `GET /subjects[?category=slug]` | public | `category_id`, `category_slug`, `category_name`, `has_review`, `review_count`, `quiz_count`, `video_count` |
 | `GET /categories/:slug/subjects/:subject` | public | one subject (subject slugs are unique per category) |
 | `GET /categories/:slug/subjects/:subject/reviews` | public | published reviews with `url` (`?v=` cache-buster) |
 | `GET /categories/:slug/subjects/:subject/quizzes` | public | published, with `question_count`, `available_modes` |
+| `GET /categories/:slug/subjects/:subject/videos[?search=&id=&offset=&limit=]` | public | published videos, always paged (`Page`, max 20); `id` = one video (direct link) |
 | `GET /subjects/:slug[/reviews\|/quizzes]` | public | legacy: only while one category uses the slug, else `422` |
 | `GET /quizzes/:id` | public / M | unpublished only for managers |
 | `POST /auth/login`, `POST /auth/logout` | public | login is rate-limited |
@@ -199,6 +248,11 @@ or admin session only, **A-s** = admin session only, **any** = any session or AP
 | `POST /admin/quizzes/import` | M `quizzes:write` | one transaction |
 | `POST /admin/uploads/image`, `DELETE /admin/uploads/image/*key` | M `quizzes:write` or `reviews:write` | |
 | `GET/POST /admin/reviews`, `GET/PUT/DELETE /admin/reviews/:id` | M `reviews:write` | multipart `.html`; delete owner-only |
+| `GET /admin/videos/config` | M `videos:write` | `{ can_upload, chunk_size, max_size_bytes, privacy_status }` |
+| `GET/POST /admin/videos`, `GET/PUT/DELETE /admin/videos/:id` | M `videos:write` | POST = link `{subject_id, youtube_url, title?, …}` (oEmbed check); PUT JSON partial; DELETE owner-only, also deletes on YouTube when `uploaded_by_site` (`?keep_on_youtube=true` to skip) |
+| `POST /admin/videos/uploads` | M `videos:write` | `{subject_id, title, size, content_type?, …}` → opens a YouTube session, `503 not_configured` without `YOUTUBE_*` |
+| `PUT /admin/videos/uploads/:id?offset=n` | M `videos:write` | raw piece (`chunk_size` bytes, last = rest), streamed to YouTube; `409` on a wrong offset; last piece creates the video (`done: true`); non-final pieces keep the response cache |
+| `GET/DELETE /admin/videos/uploads/:id` | M `videos:write` | status from YouTube (resume) / cancel; only the uploader's own uploads |
 | `GET/POST /admin/categories/:id/shares`, `DELETE …/shares/:user_id` | M-s | view: category owner/admin/recipients; add (`{email}`): category owner or admin; delete: category owner/admin, or yourself to leave |
 | `GET/POST /admin/subjects/:id/shares`, `DELETE …/shares/:user_id` | M-s | same rules (managed by the subject's category owner or an admin) |
 | `PUT /admin/{categories\|subjects}/:id/shares/all` `{enabled}` | M-s | category owner or admin: share with every manager at once (response = shares list with `shared_with_all`, `category_shared_with_all`) |
@@ -217,7 +271,7 @@ category/subject shared with them (admins: all; 404 otherwise), and return `acce
 
 Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), `owner_only` (403),
 `api_key_not_allowed` (403), `missing_scope` (403), `conflict` (409), `validation_error` (422),
-`too_many_requests` (429).
+`too_many_requests` (429), `upstream_error` (502, YouTube refused/failed), `not_configured` (503).
 
 ---
 
@@ -240,10 +294,18 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
   (managed MySQL services use self-signed certificates); there is no CA-pinning option yet.
 - Import URL downloads check for private IPs before connecting (DNS rebinding could race it).
 - `images/` image keys are not moved under `quizzes/{id}/` once the quiz exists.
+- Video uploads need an audited YouTube API project, otherwise YouTube makes them private (not
+  embeddable); see "Videos: YouTube setup". The daily YouTube quota allows about 6 uploads for
+  everyone together.
+- Editing a video's title or description only changes it on this site, not on YouTube.
+- A subject with videos can't be deleted (409) until its videos are deleted or moved, like with
+  quizzes and reviews.
 
 ---
 
 ## Changelog
+
+- 2026-11-30: **Videos.** Subjects get a third activity, Video, next to Interactive Review and Quiz, with any number of videos per subject. Videos are hosted on YouTube and embedded (`youtube-nocookie.com`). Managers upload a file in Dashboard → Videos (the backend uploads it to the site's channel through the YouTube Data API v3, with `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` / `YOUTUBE_PRIVACY_STATUS`) or paste an existing YouTube link. Uploads are chunked: 4 MiB pieces streamed straight through to YouTube, so a 512 MB server handles files of any size. Deleting a site-uploaded video also deletes it on YouTube. New API key scope `videos:write`, `video_count` on subjects, public `GET …/videos`, admin `/admin/videos…` endpoints, new error codes `upstream_error` (502) and `not_configured` (503). Migration `20261130000001_videos`. New guide `docs/AI-HOW-ADD-VIDEO.md`; YouTube setup in this file.
 
 - 2026-11-25: **Images embedded in interactive reviews are no longer deleted by the orphan cleanup.** Their keys only lived inside the review HTML, so the cleanup saw them as unreferenced. Creating or replacing a review's HTML now scans it for uploaded-image keys (full URLs or bare keys) and records them in the new `review_images` table, which the cleanup and `DELETE /admin/uploads/image` treat as references. Existing reviews are scanned (HTML read from R2) at the start of the next cleanup run, before anything is deleted (`interactive_reviews.images_indexed`). Migration `20261125000002_review_images`. Deleting a review leaves its images to the next cleanup.
 - 2026-11-25: **Markdown in questions, per question.** New `text_format` field on each question (`"plain"` default, or `"markdown"`) in the import JSON, the question endpoints and every quiz response; unknown values are rejected (`422`). Migration `20261125000001_question_text_format` (existing questions stay `plain`, so nothing changes for them). Markdown questions render code blocks with syntax highlighting, inline code, lists, tables, quotes and links in QCM, Flashcard and the admin preview; the editor has a Plain/Markdown toggle and the question list marks Markdown questions. AI quiz guide updated.

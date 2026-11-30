@@ -39,6 +39,7 @@ export interface Subject {
   has_review: boolean
   review_count: number
   quiz_count: number
+  video_count: number
   created_at: string
   updated_at: string
 }
@@ -85,6 +86,45 @@ export interface Review extends ManagedFields {
   created_by_name: string | null
   created_at: string
   updated_at: string
+}
+
+export interface Video extends ManagedFields {
+  id: number
+  subject_id: number
+  title: string
+  description: string | null
+  youtube_id: string
+  /** Privacy-enhanced YouTube embed URL (youtube-nocookie.com/embed/<id>). */
+  embed_url: string
+  watch_url: string
+  thumbnail_url: string
+  /** Uploaded by the site to its channel: deleting it here also deletes it on YouTube. */
+  uploaded_by_site: boolean
+  sort_order: number
+  is_published: boolean
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** `GET /admin/videos/config`. */
+export interface VideoConfig {
+  /** File uploads are set up on the server (linking a YouTube URL always works). */
+  can_upload: boolean
+  chunk_size: number
+  max_size_bytes: number
+  privacy_status: 'unlisted' | 'public'
+}
+
+/** Progress of a chunked video upload (`/admin/videos/uploads/...`). */
+export interface VideoUploadState {
+  upload_id: string
+  size: number
+  /** Bytes YouTube has confirmed: the next piece starts here. */
+  received: number
+  chunk_size: number
+  done: boolean
+  video: Video | null
 }
 
 export interface QuizSummary extends ManagedFields {
@@ -153,7 +193,7 @@ export interface User {
   updated_at: string
 }
 
-export type ApiScope = 'quizzes:write' | 'reviews:write'
+export type ApiScope = 'quizzes:write' | 'reviews:write' | 'videos:write'
 
 export interface ApiKey {
   id: number

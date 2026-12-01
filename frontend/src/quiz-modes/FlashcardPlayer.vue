@@ -202,28 +202,53 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div class="space-y-4">
     <template v-if="!finished && current">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-ctp-subtext0">
-        <span>Card {{ index + 1 }} / {{ queue.length }}</span>
-        <span class="flex flex-wrap gap-1.5">
-          <v-chip size="small" color="success" variant="tonal" prepend-icon="mdi-check">
-            {{ knewCount }} known
-          </v-chip>
-          <v-chip size="small" color="error" variant="tonal" prepend-icon="mdi-replay">
-            {{ missedIds.size }} to review
-          </v-chip>
-          <v-chip size="small" variant="tonal">{{ remaining }} left</v-chip>
-        </span>
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center">
+            <v-btn
+              variant="text"
+              size="small"
+              icon="mdi-chevron-left"
+              :disabled="index === 0"
+              aria-label="Previous card"
+              class="-ml-2"
+              @click="prev"
+            />
+            <span class="text-sm font-medium text-ctp-text tabular-nums">
+              {{ index + 1 }} <span class="text-ctp-overlay1">/ {{ queue.length }}</span>
+            </span>
+            <v-btn
+              variant="text"
+              size="small"
+              icon="mdi-chevron-right"
+              :disabled="index + 1 >= queue.length"
+              aria-label="Next card"
+              @click="next"
+            />
+          </div>
+          <div class="flex items-center gap-3 text-sm tabular-nums" aria-live="polite">
+            <span class="flex items-center gap-1 text-ctp-green" title="Known">
+              <v-icon icon="mdi-check-circle-outline" size="16" />{{ knewCount }}
+              <span class="sr-only">known</span>
+            </span>
+            <span class="flex items-center gap-1 text-ctp-red" title="To review">
+              <v-icon icon="mdi-replay" size="16" />{{ missedIds.size }}
+              <span class="sr-only">to review</span>
+            </span>
+            <span class="text-ctp-subtext0">{{ remaining }} left</span>
+          </div>
+        </div>
+        <v-progress-linear
+          :model-value="(index / queue.length) * 100"
+          color="primary"
+          bg-color="ctp-surface1"
+          height="6"
+          rounded
+          aria-label="Deck progress"
+        />
       </div>
-      <v-progress-linear
-        :model-value="(index / queue.length) * 100"
-        color="primary"
-        bg-color="ctp-surface1"
-        height="8"
-        rounded
-        aria-label="Deck progress"
-      />
 
       <FlashcardCard
         :key="`${current.id}-${index}`"
@@ -232,29 +257,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         @flip="toggleFlip"
       />
 
-      <div class="flex items-center justify-between gap-2">
+      <div class="grid grid-cols-2 gap-3">
         <v-btn
-          variant="text"
-          icon="mdi-chevron-left"
-          :disabled="index === 0"
-          aria-label="Previous card"
-          @click="prev"
-        />
-        <div class="flex flex-1 justify-center gap-2">
-          <v-btn prepend-icon="mdi-close" color="error" variant="tonal" @click="didntKnow">
-            Didn't know
-          </v-btn>
-          <v-btn prepend-icon="mdi-check" color="success" variant="tonal" @click="knew">
-            I knew it
-          </v-btn>
-        </div>
+          prepend-icon="mdi-close"
+          color="error"
+          variant="tonal"
+          size="large"
+          block
+          @click="didntKnow"
+        >
+          Didn't know
+        </v-btn>
         <v-btn
-          variant="text"
-          icon="mdi-chevron-right"
-          :disabled="index + 1 >= queue.length"
-          aria-label="Next card"
-          @click="next"
-        />
+          prepend-icon="mdi-check"
+          color="success"
+          variant="tonal"
+          size="large"
+          block
+          @click="knew"
+        >
+          I knew it
+        </v-btn>
       </div>
       <p class="hidden text-center text-xs text-ctp-overlay1 sm:block">
         Space flip · ← / → previous / next · 1 knew it · 2 didn't know

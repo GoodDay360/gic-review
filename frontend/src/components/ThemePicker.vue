@@ -5,6 +5,9 @@ import { computed } from 'vue'
 
 import { ACCENT_NAMES, FLAVOR_NAMES, useThemeStore, type FlavorChoice } from '@/stores/theme'
 
+/** `listItem`: render the trigger as a menu row (used inside the mobile hamburger menu). */
+defineProps<{ listItem?: boolean }>()
+
 const theme = useThemeStore()
 
 const options = computed(() => [
@@ -28,9 +31,23 @@ const currentLabel = computed(() =>
 </script>
 
 <template>
-  <v-menu location="bottom end" :close-on-content-click="false" offset="8">
+  <v-menu
+    :location="listItem ? 'bottom center' : 'bottom end'"
+    :close-on-content-click="false"
+    offset="8"
+  >
     <template #activator="{ props }">
+      <v-list-item
+        v-if="listItem"
+        v-bind="props"
+        prepend-icon="mdi-palette-outline"
+        append-icon="mdi-chevron-right"
+        title="Theme"
+        :subtitle="currentLabel"
+        rounded="lg"
+      />
       <v-btn
+        v-else
         v-bind="props"
         variant="text"
         prepend-icon="mdi-palette-outline"
@@ -42,7 +59,7 @@ const currentLabel = computed(() =>
       </v-btn>
     </template>
 
-    <v-card width="300" class="p-2 shadow-xl" elevation="8">
+    <v-card width="300" max-width="calc(100vw - 32px)" class="p-2 shadow-xl" elevation="8">
       <p class="px-2 pt-1 pb-2 text-xs font-semibold tracking-wide text-ctp-subtext0 uppercase">
         Flavor
       </p>

@@ -12,6 +12,7 @@ const auth = useAuthStore()
 const toast = useToastStore()
 const router = useRouter()
 const loggingOut = ref(false)
+const menuOpen = ref(false)
 const isStaff = computed(() => auth.isStaff)
 
 async function logout() {
@@ -47,7 +48,7 @@ async function logout() {
         </v-avatar>
         <span class="text-lg whitespace-nowrap">{{ APP_NAME }}</span>
       </RouterLink>
-      <nav class="flex items-center gap-1">
+      <nav class="hidden items-center gap-1 sm:flex">
         <v-btn
           icon
           variant="text"
@@ -67,18 +68,9 @@ async function logout() {
             variant="tonal"
             color="primary"
             prepend-icon="mdi-view-dashboard-outline"
-            class="hidden sm:inline-flex"
           >
             Dashboard
           </v-btn>
-          <v-btn
-            to="/admin"
-            icon="mdi-view-dashboard-outline"
-            variant="text"
-            size="small"
-            class="sm:hidden"
-            aria-label="Dashboard"
-          />
           <v-btn
             icon
             variant="text"
@@ -95,6 +87,54 @@ async function logout() {
           Staff login
         </v-btn>
       </nav>
+
+      <!-- Phones: everything moves into one menu so the bar never overflows. -->
+      <v-menu v-model="menuOpen" location="bottom end" offset="8">
+        <template #activator="{ props }">
+          <v-btn
+            v-bind="props"
+            :icon="menuOpen ? 'mdi-close' : 'mdi-menu'"
+            variant="text"
+            class="sm:hidden"
+            aria-label="Menu"
+          />
+        </template>
+        <v-list min-width="240" nav density="comfortable" class="p-2">
+          <v-list-item
+            v-if="isStaff"
+            to="/admin"
+            prepend-icon="mdi-view-dashboard-outline"
+            title="Dashboard"
+            rounded="lg"
+          />
+          <v-list-item
+            href="https://github.com/GoodDay360/gic-review/blob/main/docs/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            prepend-icon="mdi-file-document-outline"
+            append-icon="mdi-open-in-new"
+            title="Documentation"
+            rounded="lg"
+          />
+          <ThemePicker list-item />
+          <v-divider class="my-1" />
+          <v-list-item
+            v-if="isStaff"
+            prepend-icon="mdi-logout"
+            title="Log out"
+            rounded="lg"
+            :disabled="loggingOut"
+            @click="logout"
+          />
+          <v-list-item
+            v-else
+            to="/login"
+            prepend-icon="mdi-login"
+            title="Staff login"
+            rounded="lg"
+          />
+        </v-list>
+      </v-menu>
     </div>
   </v-app-bar>
 </template>

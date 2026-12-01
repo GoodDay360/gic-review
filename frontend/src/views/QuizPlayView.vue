@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
@@ -34,6 +34,26 @@ const quizzesPath = computed(() =>
 const mode = computed(() => getQuizMode(props.mode))
 const modeOk = computed(() => !!quiz.value && !!mode.value && mode.value.isAvailable(quiz.value))
 const otherModes = computed(() => (quiz.value ? availableModes(quiz.value) : []))
+/** The mode whose attempt is unfinished on this quiz, when it isn't the selected mode. */
+const otherActiveMode = computed(() => {
+  const active = progress.state.activeQuiz
+  if (!active || !quiz.value || !mode.value) return undefined
+  if (active.quizId !== quiz.value.id || active.mode === mode.value.id) return undefined
+  return getQuizMode(active.mode)
+})
+/** Asked to play the selected mode while viewing its result: show the clear-progress prompt. */
+const wantsToPlay = ref(false)
+watch([() => props.quizId, () => props.mode], () => (wantsToPlay.value = false))
+/**
+ * Mid-attempt in another mode of this quiz, the selected mode can still be opened to look at
+ * its saved result, without touching the unfinished attempt.
+ */
+const resultOnly = computed(
+  () =>
+    !!otherActiveMode.value &&
+    !wantsToPlay.value &&
+    !!progress.resultFor(quiz.value!.id, mode.value!.id),
+)
 const pendingProgress = computed<ActiveQuizProgress | null>(() => {
   const active = progress.state.activeQuiz
   const selectedMode = mode.value
@@ -41,6 +61,7 @@ const pendingProgress = computed<ActiveQuizProgress | null>(() => {
     !active ||
     !selectedMode ||
     !quiz.value ||
+    resultOnly.value ||
     (active.quizId === Number(props.quizId) && active.mode === selectedMode.id)
   ) {
     return null
@@ -77,7 +98,8 @@ function clearAndStartSelected() {
 }
 
 function cancelNewQuiz() {
-  if (quiz.value) router.replace(quizzesPath.value)
+  if (wantsToPlay.value) wantsToPlay.value = false
+  else if (quiz.value) router.replace(quizzesPath.value)
   else router.back()
 }
 </script>
@@ -148,11 +170,35 @@ function cancelNewQuiz() {
           Draft: only its editors can see this quiz
         </v-chip>
       </header>
+      <v-alert
+        v-if="modeOk && resultOnly && otherActiveMode"
+        type="info"
+        variant="tonal"
+        icon="mdi-eye-outline"
+        class="mb-5"
+      >
+        This is your last {{ mode!.label }} result. Your {{ otherActiveMode.label }} attempt is
+        still saved.
+        <div class="mt-3 flex flex-wrap gap-2">
+          <v-btn
+            color="primary"
+            size="small"
+            :prepend-icon="otherActiveMode.icon"
+            @click="switchMode(otherActiveMode.id)"
+          >
+            Back to {{ otherActiveMode.label }}
+          </v-btn>
+          <v-btn variant="text" size="small" prepend-icon="mdi-play" @click="wantsToPlay = true">
+            Play {{ mode!.label }} instead
+          </v-btn>
+        </div>
+      </v-alert>
       <component
         :is="mode!.component"
         v-if="modeOk && !pendingProgress"
-        :key="mode!.id"
+        :key="`${mode!.id}-${resultOnly}`"
         :quiz="quiz"
+        :result-only="resultOnly"
       />
       <EmptyState
         v-else-if="!pendingProgress"

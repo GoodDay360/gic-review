@@ -9,7 +9,8 @@ import { useProgressStore, type FlashcardProgress, type ModeResult } from '@/sto
 import FlashcardCard from './FlashcardCard.vue'
 import { preloadQuestionImages, shuffle } from './utils'
 
-const props = defineProps<{ quiz: QuizDetail }>()
+/** Only show the saved result: another mode's attempt on this quiz is unfinished. */
+const props = defineProps<{ quiz: QuizDetail; resultOnly?: boolean }>()
 
 const progress = useProgressStore()
 const lightbox = useLightboxStore()
@@ -162,7 +163,7 @@ function next() {
 watch(index, (i) => preloadQuestionImages(queue.value[i + 1]), { immediate: true })
 
 function onKey(e: KeyboardEvent) {
-  if (finished.value || lightbox.src) return
+  if (props.resultOnly || finished.value || lightbox.src) return
   const tag = (e.target as HTMLElement | null)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
   switch (e.key) {
@@ -186,7 +187,7 @@ function onKey(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  const active = progress.activeQuizFor(props.quiz.id)
+  const active = props.resultOnly ? null : progress.activeQuizFor(props.quiz.id)
   if (active?.mode === 'flashcard') {
     if (!resume(active)) {
       progress.clearActiveQuiz(props.quiz.id)
@@ -270,7 +271,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         { label: 'Needed review', value: displayMissedCount, tone: 'red' },
       ]"
     >
-      <template #actions>
+      <template v-if="!resultOnly" #actions>
         <v-btn
           v-if="displayMissedCards.length"
           color="primary"

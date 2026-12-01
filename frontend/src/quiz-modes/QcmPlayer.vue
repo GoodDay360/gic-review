@@ -9,7 +9,8 @@ import { useProgressStore, type ModeResult, type QcmProgress } from '@/stores/pr
 import QcmQuestionCard from './QcmQuestionCard.vue'
 import { preloadQuestionImages, questionLabel, shuffle } from './utils'
 
-const props = defineProps<{ quiz: QuizDetail }>()
+/** Only show the saved result: another mode's attempt on this quiz is unfinished. */
+const props = defineProps<{ quiz: QuizDetail; resultOnly?: boolean }>()
 
 const progress = useProgressStore()
 const lightbox = useLightboxStore()
@@ -179,7 +180,7 @@ function next() {
 watch(index, (i) => preloadQuestionImages(round.value.questions[i + 1]), { immediate: true })
 
 function onKey(e: KeyboardEvent) {
-  if (finished.value || lightbox.src) return
+  if (props.resultOnly || finished.value || lightbox.src) return
   const tag = (e.target as HTMLElement | null)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
   const q = current.value
@@ -196,7 +197,7 @@ function onKey(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  const active = progress.activeQuizFor(props.quiz.id)
+  const active = props.resultOnly ? null : progress.activeQuizFor(props.quiz.id)
   if (active?.mode === 'qcm') {
     if (!resume(active)) {
       progress.clearActiveQuiz(props.quiz.id)
@@ -307,7 +308,7 @@ function toggleShuffle() {
           </li>
         </ul>
       </div>
-      <template #actions>
+      <template v-if="!resultOnly" #actions>
         <v-btn color="primary" prepend-icon="mdi-refresh" @click="start()">Redo quiz </v-btn>
         <v-btn
           v-if="displayMissed.length"

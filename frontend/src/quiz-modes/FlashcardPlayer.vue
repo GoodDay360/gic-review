@@ -104,9 +104,14 @@ function advance() {
   flipped.value = false
   if (index.value + 1 >= queue.value.length) {
     finished.value = true
-    progress.record(props.quiz.id, 'flashcard', knewCount.value, deckSize.value, [
-      ...missedIds.value,
-    ])
+    progress.record(
+      props.quiz.id,
+      'flashcard',
+      knewCount.value,
+      deckSize.value,
+      [...missedIds.value],
+      deckSize.value >= props.quiz.questions.length,
+    )
     progress.clearActiveQuiz(props.quiz.id)
     savedResult.value = progress.resultFor(props.quiz.id, 'flashcard') ?? null
   } else {

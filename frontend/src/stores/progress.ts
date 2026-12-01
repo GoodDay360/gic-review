@@ -7,7 +7,10 @@ import { MAX_SAVED_RESULTS } from '@/config'
 /** Anonymous study progress, kept only in this browser (localStorage). */
 export interface ModeResult {
   lastScore: number
+  /** Best full-quiz score; `bestTotal` is the question count it was out of. */
   bestScore: number
+  bestTotal: number
+  /** Out-of count for `lastScore` (a "retry missed" round has fewer questions). */
   total: number
   attempts: number
   lastPlayedAt: string
@@ -104,6 +107,22 @@ function pruneOldestResults(results: ProgressState['results'], maxResults: numbe
   return true
 }
 
+/**
+ * Older versions saved `bestScore` without the count it was out of and paired it with the
+ * latest round's `total`, so a short "retry missed" round could show e.g. 78/1 = 7800%.
+ */
+function repairBestScores(results: ProgressState['results']) {
+  for (const modes of Object.values(results)) {
+    for (const result of Object.values(modes ?? {})) {
+      if (!result || Number.isSafeInteger(result.bestTotal)) continue
+      if (result.bestScore > result.total) {
+        result.bestScore = Math.min(result.lastScore, result.total)
+      }
+      result.bestTotal = result.total
+    }
+  }
+}
+
 function isNumberArray(value: unknown): value is number[] {
   return Array.isArray(value) && value.every((item) => Number.isSafeInteger(item))
 }
@@ -154,6 +173,7 @@ function load(): ProgressState {
       if (isRecord(saved)) {
         const results = isRecord(saved.results) ? (saved.results as ProgressState['results']) : {}
         const wasPruned = pruneOldestResults(results, MAX_SAVED_RESULTS)
+        repairBestScores(results)
         const progress = {
           results,
           // Renamed from `shuffleQuestions` (default off) so the new on-by-default
@@ -217,15 +237,21 @@ export const useProgressStore = defineStore('progress', () => {
     score: number,
     total: number,
     missed: number[],
+    /** False for a "retry missed" round, which must not set the best score. */
+    isFullRound: boolean,
   ) {
     const key = String(quizId)
     const prev = state.value.results[key]?.[mode]
+    const pct = (s: number, t: number) => (t > 0 ? s / t : 0)
+    const isNewBest =
+      isFullRound && (!prev?.bestTotal || pct(score, total) > pct(prev.bestScore, prev.bestTotal))
     if (!prev) pruneOldestResults(state.value.results, MAX_SAVED_RESULTS - 1)
     state.value.results[key] = {
       ...state.value.results[key],
       [mode]: {
         lastScore: score,
-        bestScore: Math.max(score, prev?.bestScore ?? 0),
+        bestScore: isNewBest ? score : (prev?.bestScore ?? 0),
+        bestTotal: isNewBest ? total : (prev?.bestTotal ?? 0),
         total,
         attempts: (prev?.attempts ?? 0) + 1,
         lastPlayedAt: new Date().toISOString(),

@@ -163,6 +163,7 @@ function next() {
       score.value,
       total.value,
       missed.value.map((q) => q.id),
+      total.value >= props.quiz.questions.length,
     )
     progress.clearActiveQuiz(props.quiz.id)
     savedResult.value = progress.resultFor(props.quiz.id, 'qcm') ?? null

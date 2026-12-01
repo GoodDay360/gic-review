@@ -11,7 +11,7 @@ defineEmits<{ select: [quiz: QuizSummary] }>()
 const progress = useProgressStore()
 const best = computed(() => {
   const r = progress.resultFor(props.quiz.id, 'qcm')
-  return r && r.total ? Math.round((r.bestScore / r.total) * 100) : null
+  return r && r.bestTotal ? Math.min(100, Math.round((r.bestScore / r.bestTotal) * 100)) : null
 })
 </script>
 

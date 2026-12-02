@@ -29,3 +29,20 @@ AOS.init({
   disable: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 })
 router.afterEach(() => setTimeout(() => AOS.refresh(), 50))
+
+// AOS finds new `data-aos` elements with a MutationObserver on <html>. Some "focus mode
+// bypass" userscripts make observe() on document/<html> silently do nothing, so cards loaded
+// after the first paint never get picked up and stay invisible (opacity 0). Watch #app (an
+// element they leave alone) as a backup and hand AOS any element it has not set up yet.
+// In a normal browser AOS has already set them up, so this does nothing.
+const appRoot = document.getElementById('app')
+if (appRoot) {
+  let pending: ReturnType<typeof setTimeout> | undefined
+  new MutationObserver(() => {
+    if (pending !== undefined) return
+    pending = setTimeout(() => {
+      pending = undefined
+      if (document.querySelector('[data-aos]:not(.aos-init)')) AOS.refreshHard()
+    }, 120)
+  }).observe(appRoot, { childList: true, subtree: true })
+}

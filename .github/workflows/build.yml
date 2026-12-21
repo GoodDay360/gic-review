@@ -93,12 +93,14 @@ jobs:
       - name: Create draft release and upload binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
               --draft \
               --title "$RELEASE_TAG" \
               --target "${{ github.sha }}" \
               --notes "Draft release $RELEASE_TAG"
           fi
-          gh release upload "$RELEASE_TAG" dist/* --clobber
+          gh release upload "$RELEASE_TAG" dist/* --repo "$GH_REPO" --clobber

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::{
     access::{self, Actor},
     auth::{ContentManager, RequireEditor, RequireEditorSession},
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     models::{AdminListQuery, SubjectDto},
@@ -135,8 +136,13 @@ async fn create_subject(
         "add subjects to this category",
     )
     .await?;
-    let res = sqlx::query(
-        "INSERT INTO subjects (category_id, slug, name, description, color, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
+    let id = db::query(
+        "INSERT INTO subjects (category_id, slug, name, description, color, sort_order) \
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .mysql(
+        "INSERT INTO subjects (category_id, slug, name, description, color, sort_order) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(body.category_id)
     .bind(&body.slug)
@@ -144,12 +150,9 @@ async fn create_subject(
     .bind(&body.description)
     .bind(body.color.as_deref().unwrap_or("mauve"))
     .bind(body.sort_order)
-    .execute(&state.db)
+    .return_id(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(find(&state, res.last_insert_id() as i64).await?),
-    ))
+    Ok((StatusCode::CREATED, Json(find(&state, id).await?)))
 }
 
 async fn update_subject(
@@ -171,7 +174,7 @@ async fn update_subject(
         "move subjects into this category",
     )
     .await?;
-    sqlx::query(
+    db::query(
         "UPDATE subjects SET category_id = ?, slug = ?, name = ?, description = ?, color = ?, sort_order = ? WHERE id = ?",
     )
     .bind(body.category_id)
@@ -200,7 +203,7 @@ async fn delete_subject(
     )
     .await?;
     // FK RESTRICT: fails with 409 if quizzes or reviews still belong to the subject.
-    sqlx::query("DELETE FROM subjects WHERE id = ?")
+    db::query("DELETE FROM subjects WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await

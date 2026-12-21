@@ -26,7 +26,7 @@ their personal **API key** (how AI assistants add quizzes, reviews and videos). 
 permission on all content, plus account, API key, category and subject management and image cleanup.
 
 Stack: Vue 3 + TypeScript + Vite + Vuetify 4 (components, `@mdi/font` icons) + Tailwind CSS 4 (layout/utilities) + AOS + animate.css + Pinia + Vue Router (**Bun**) in `frontend/`;
-Rust + Axum + Tokio + SQLx (MySQL 8) + Cloudflare R2 (`aws-sdk-s3`) in `backend/`.
+Rust + Axum + Tokio + SQLx (PostgreSQL / MySQL, selected with `DB_TYPE`) + Cloudflare R2 (`aws-sdk-s3`) in `backend/`.
 
 ## How to run
 
@@ -175,8 +175,8 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 - ✅ Backend fails fast at startup with a clear list of missing/invalid variables
 - ✅ Integration tests for auth, roles and API keys (database tests use one test database from `DB_TEST_NAME`, wiped before each test, run one at a time; skipped when `DB_*` is empty)
 - ✅ No `DATABASE_URL`: the server, `cargo run -- migrate` and the tests build the connection from `DB_*`
-- ✅ `DB_SSL_REQUIRED=true|false` (default `true`) to require an SSL connection to MySQL (validated at startup)
-- ✅ MySQL TLS via OpenSSL (native-tls) so managed MySQL with X.509 v1 certificates works (verified with Oracle Cloud MySQL 26.10 HeatWave)
+- ✅ `DB_TYPE=postgresql|mysql` (default `postgresql`) selects the database engine; both have the same schema and migrations
+- ✅ `DB_SSL_REQUIRED=true|false` (default `true`) to require an SSL connection (validated at startup); TLS via OpenSSL (native-tls)
 - 🚧 Compile-time checked queries (`sqlx::query!`) and committed `.sqlx/`: not used yet, needs a dev database
 - ✅ Backend Dockerfile (multi-stage, non-root, `PORT` support) for Render/Railway, with deployment notes in the README
 - ⏳ CI pipeline, frontend deployment docs
@@ -186,7 +186,7 @@ Legend: ✅ built · 🚧 in progress / partial · ⏳ planned
 ## Database schema (current)
 
 ```
-users               id, email UNIQUE, password_hash, session_version, env_password_hash NULL, display_name, role ENUM('admin','manager'),
+users               id, email UNIQUE, password_hash, session_version, env_password_hash NULL, display_name, role ('admin' | 'manager', CHECK-constrained VARCHAR),
                     is_active, created_by NULL → users (SET NULL), created_at, updated_at
 categories               id, slug UNIQUE, name, description NULL, sort_order, created_by NULL → users (SET NULL)
                     (owner; NULL = admins only), shared_with_all (every manager has shared access), created_at, updated_at
@@ -221,9 +221,7 @@ api_keys            id, user_id → users (CASCADE), name, key_prefix, key_hash 
                     revoked_at NULL, created_at
 ```
 
-Migrations: `20261118000001_init_schema.sql`, `20261118000002_seed_hci_subject.sql`,
-`20261118000003_api_keys.sql`, `20261118000004_content_shares.sql`, `20261118000005_years.sql` (creates the default category "General"), `20261118000006_year_owners.sql`, `20261118000007_year_subject_shares.sql` (adds category/subject shares, drops the item share tables),
-`20261118000008_session_version.sql`, `20261118000009_admin_env_password.sql`, `20261119000001_rename_years_to_categories.sql` (renames years → categories: tables `categories`, `category_shares`, column `subjects.category_id`), `20261119000002_share_with_all_managers.sql` (adds `categories.shared_with_all`, `subjects.shared_with_all`), `20261130000001_videos.sql` (`videos`, `video_uploads`), `20261130000002_video_languages.sql` (`video_languages`, `videos.language_id`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
+Migrations: `migrations/postgres/20261221000001_init.sql` and `migrations/mysql/20261221000001_init.sql` (one consolidated, idempotent schema + seed per engine; old incremental migration history is ignored via `ignore_missing`). R2 key formats: `quizzes/{quiz_id}/{uuid}.{ext}`, `images/{uuid}.{ext}` (images uploaded without a quiz),
 `reviews/{subject_id}/{uuid}.html`.
 
 ## API endpoints (current, prefix `/api`)
@@ -291,13 +289,13 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
   instances, another instance may serve a cached response for up to `CACHE_TTL_SECONDS` after an edit.
 - Login rate limiting: behind a proxy the client IP is the proxy's.
 - Cookie auth needs frontend and API on the same site (`SameSite=Strict`). API keys work from anywhere.
-- API key timestamps use the MySQL server clock (`NOW()`); the dashboard shows them in the browser's
+- API key timestamps use the PostgreSQL server clock (`NOW()`); the dashboard shows them in the browser's
   local time, so keep the DB server on UTC or the same timezone.
 - No per-key rate limit yet; keys are long random secrets, but a busy AI client is only limited by
   the server.
 - Serve R2 from its own domain (not the API host).
 - With `DB_SSL_REQUIRED=true` the connection is encrypted but the server certificate is not verified
-  (managed MySQL services use self-signed certificates); there is no CA-pinning option yet.
+  (managed PostgreSQL services often use self-signed certificates); there is no CA-pinning option yet.
 - Import URL downloads check for private IPs before connecting (DNS rebinding could race it).
 - `images/` image keys are not moved under `quizzes/{id}/` once the quiz exists.
 - Video uploads need an audited YouTube API project, otherwise YouTube makes them private (not
@@ -313,6 +311,13 @@ Error codes worth knowing: `unauthorized` (401), `forbidden` (403, wrong role), 
 
 ## Changelog
 
+- 2026-12-21: Backend supports PostgreSQL and MySQL via `DB_TYPE=postgresql|mysql` (default
+  `postgresql`); SQL is portable (`?` placeholders translated for PostgreSQL, per-engine
+  migrations and app-level query helpers). Consolidated migrations into one idempotent init file
+  per engine (`migrations/{postgres,mysql}/20261221000001_init.sql`) so existing production data
+  and seeds are kept. Local dev uses local PostgreSQL.
+- 2026-12-21: GitHub Actions workflow `.github/workflows/build.yml` builds only the backend on push/PR
+to the `build` branch, producing `gic-review-server-linux-amd64` and `gic-review-server-linux-armv7`.
 - 2026-11-30: **Video languages.** Each video has a language (`videos.language_id`; existing videos and videos added without one are English). Seeded English and Khmer; managers add more from Dashboard → Videos → *Add language* (session only, not API keys). The public Videos page filters by language (a searchable dropdown of every language with its video count; no sign-in needed) and the dashboard has a searchable Language filter and language picker in the video form. `language_id` on link/upload/update and as a filter on `/admin/videos` and the public list. Migration `20261130000002_video_languages`.
 - 2026-11-30: Hide the floating *Continue quiz* button while a video is playing.
 - 2026-11-30: Editing the title or description of a video the site uploaded also updates it on YouTube (YouTube first; if it refuses, nothing changes). The edit form says whether the change reaches YouTube.

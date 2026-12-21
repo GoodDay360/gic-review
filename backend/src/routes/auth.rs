@@ -16,6 +16,7 @@ use crate::{
         clear_session_cookie, create_token, dummy_hash, hash_password, session_cookie,
         user_columns, verify_password,
     },
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     state::AppState,
@@ -50,7 +51,7 @@ async fn login(
     body.validate()?;
 
     let email = body.email.trim().to_lowercase();
-    let user: Option<UserRow> = sqlx::query_as(concat!(
+    let user: Option<UserRow> = db::query_as(concat!(
         "SELECT ",
         user_columns!(),
         " FROM users WHERE email = ?"
@@ -165,7 +166,7 @@ async fn change_password(
         .map_err(|e| AppError::Internal(e.into()))?
         .map_err(AppError::Internal)?;
     let new_version = user.row.session_version + 1;
-    sqlx::query("UPDATE users SET password_hash = ?, session_version = ? WHERE id = ?")
+    db::query("UPDATE users SET password_hash = ?, session_version = ? WHERE id = ?")
         .bind(new_hash)
         .bind(new_version)
         .bind(user.id)

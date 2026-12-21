@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::{MySqlPool, QueryBuilder};
+use crate::db::{self, Db, QueryBuilder};
 
 use crate::{
     error::{AppError, AppResult},
@@ -17,7 +17,7 @@ use crate::{
 /// Load questions (with options) for every quiz matching the filter, grouped by quiz id.
 /// `subject_id = None` means all subjects, `quiz_id = Some` narrows to one quiz.
 pub(crate) async fn load_questions(
-    db: &MySqlPool,
+    db: &Db,
     storage: &Storage,
     subject_id: Option<i64>,
     quiz_id: Option<i64>,
@@ -27,7 +27,7 @@ pub(crate) async fn load_questions(
         return Ok(HashMap::new());
     }
 
-    let mut question_query = QueryBuilder::<sqlx::MySql>::new(concat!(
+    let mut question_query = QueryBuilder::new(concat!(
         "SELECT ",
         question_columns!(),
         " FROM questions q JOIN quizzes z ON z.id = q.quiz_id WHERE 1 = 1"
@@ -53,7 +53,7 @@ pub(crate) async fn load_questions(
     question_query.push(" ORDER BY q.quiz_id, q.position, q.id");
     let questions: Vec<QuestionRow> = question_query.build_query_as().fetch_all(db).await?;
 
-    let mut option_query = QueryBuilder::<sqlx::MySql>::new(concat!(
+    let mut option_query = QueryBuilder::new(concat!(
         "SELECT ",
         option_columns!(),
         " FROM question_options o \
@@ -103,19 +103,18 @@ pub(crate) async fn load_questions(
 
 /// Quiz cards for a subject (or all subjects), optionally only published ones.
 pub async fn quiz_summaries(
-    db: &MySqlPool,
+    db: &Db,
     storage: &Storage,
     subject_id: Option<i64>,
     published_only: bool,
 ) -> AppResult<Vec<QuizSummary>> {
-    let quizzes: Vec<QuizRow> = sqlx::query_as(concat!(
+    let quizzes: Vec<QuizRow> = db::query_as(concat!(
         "SELECT ",
         quiz_columns!(),
         " FROM quizzes z \
-         WHERE (? IS NULL OR z.subject_id = ?) AND (? = FALSE OR z.is_published = TRUE) \
+         WHERE z.subject_id = COALESCE(?, z.subject_id) AND (? = FALSE OR z.is_published = TRUE) \
          ORDER BY z.created_at DESC, z.id DESC"
     ))
-    .bind(subject_id)
     .bind(subject_id)
     .bind(published_only)
     .fetch_all(db)
@@ -132,14 +131,14 @@ pub async fn quiz_summaries(
 }
 
 pub async fn quiz_summaries_page(
-    db: &MySqlPool,
+    db: &Db,
     storage: &Storage,
     subject_id: i64,
     search: Option<String>,
     offset: i64,
     limit: i64,
 ) -> AppResult<Page<QuizSummary>> {
-    let mut query = QueryBuilder::<sqlx::MySql>::new(concat!(
+    let mut query = QueryBuilder::new(concat!(
         "SELECT ",
         quiz_columns!(),
         " FROM quizzes z WHERE z.subject_id = "
@@ -150,11 +149,11 @@ pub async fn quiz_summaries_page(
     if let Some(search) = search {
         let pattern = format!("%{search}%");
         query
-            .push(" AND (z.title LIKE ")
+            .push(" AND (LOWER(z.title) LIKE LOWER(")
             .push_bind(pattern.clone())
-            .push(" OR COALESCE(z.description, '') LIKE ")
+            .push(") OR LOWER(COALESCE(z.description, '')) LIKE LOWER(")
             .push_bind(pattern)
-            .push(")");
+            .push("))");
     }
     query
         .push(" ORDER BY z.created_at DESC, z.id DESC LIMIT ")
@@ -178,11 +177,11 @@ pub async fn quiz_summaries_page(
 
 /// One quiz with all questions and options, or `None` if it does not exist.
 pub async fn quiz_detail(
-    db: &MySqlPool,
+    db: &Db,
     storage: &Storage,
     quiz_id: i64,
 ) -> AppResult<Option<QuizDetail>> {
-    let quiz: Option<QuizRow> = sqlx::query_as(concat!(
+    let quiz: Option<QuizRow> = db::query_as(concat!(
         "SELECT ",
         quiz_columns!(),
         " FROM quizzes z WHERE z.id = ?"
@@ -193,7 +192,7 @@ pub async fn quiz_detail(
     let Some(quiz) = quiz else {
         return Ok(None);
     };
-    let subject: SubjectRow = sqlx::query_as(concat!(
+    let subject: SubjectRow = db::query_as(concat!(
         "SELECT ",
         subject_columns!(),
         " FROM subjects WHERE id = ?"
@@ -202,7 +201,7 @@ pub async fn quiz_detail(
     .fetch_one(db)
     .await?;
     let (category_slug, category_name): (String, String) =
-        sqlx::query_as("SELECT slug, name FROM categories WHERE id = ?")
+        db::query_as("SELECT slug, name FROM categories WHERE id = ?")
             .bind(subject.category_id)
             .fetch_one(db)
             .await?;
@@ -226,11 +225,18 @@ pub async fn quiz_detail(
 /// whenever you have it. Without it, the slug must match exactly one subject: if several
 /// categories use it, this is a validation error asking for the category.
 pub async fn subject_by_slug(
-    db: &MySqlPool,
+    db: &Db,
     category_slug: Option<&str>,
     slug: &str,
 ) -> AppResult<Option<SubjectRow>> {
-    let mut rows: Vec<SubjectRow> = sqlx::query_as(concat!(
+    let mut rows: Vec<SubjectRow> = db::query_as(concat!(
+        "SELECT ",
+        subject_columns!(),
+        " FROM subjects WHERE slug = ? \
+         AND (?::text IS NULL OR category_id = (SELECT c.id FROM categories c WHERE c.slug = ?)) \
+         LIMIT 2"
+    ))
+    .mysql(concat!(
         "SELECT ",
         subject_columns!(),
         " FROM subjects WHERE slug = ? \

@@ -2,7 +2,7 @@
 //!
 //! The first group runs without a database (requests are rejected before any query).
 //! The `db_*` tests use ONE test database, `DB_TEST_NAME` (e.g. `gic_review_test`), on the
-//! MySQL server from `DB_*` in `backend/.env` (no DATABASE_URL). Create it once and grant
+//! PostgreSQL server from `DB_*` in `backend/.env` (no DATABASE_URL). Create it once and grant
 //! `DB_USER` all privileges on it. Each test wipes it and re-runs the migrations; the tests
 //! run one at a time, and the real database is never touched. When `DB_*` is not filled in
 //! or `DB_TEST_NAME` is empty, they are skipped with a message and plain `cargo test` still passes.
@@ -11,13 +11,13 @@ mod common;
 
 use axum::http::StatusCode;
 use common::{app_with_pool, app_without_db, send, send_key, test_config};
+use gic_review_api::db::{self, Db};
 use gic_review_api::{
     auth::{Role, clear_session_cookie, create_token, hash_password, session_cookie},
     bootstrap,
     config::AppEnv,
 };
 use serde_json::json;
-use sqlx::MySqlPool;
 
 const STAFF_ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/admin/quizzes"),
@@ -210,19 +210,22 @@ async fn errors_are_json_without_internal_details() {
 
 // ---------------- Database-backed tests ----------------
 
-async fn insert_manager(db: &MySqlPool, email: &str, password: &str, active: bool) -> i64 {
+async fn insert_manager(db: &Db, email: &str, password: &str, active: bool) -> i64 {
     let hash = hash_password(password).unwrap();
-    sqlx::query(
+    db::query(
+        "INSERT INTO users (email, password_hash, display_name, role, is_active) \
+         VALUES (?, ?, 'Manager', 'manager', ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO users (email, password_hash, display_name, role, is_active) \
          VALUES (?, ?, 'Manager', 'manager', ?)",
     )
     .bind(email)
     .bind(hash)
     .bind(active)
-    .execute(db)
+    .return_id(db)
     .await
     .unwrap()
-    .last_insert_id() as i64
 }
 
 /// Create a category + subject owned by the logged-in editor (dashboard session); returns the subject id.
@@ -272,12 +275,12 @@ async fn db_seed_and_admin_bootstrap() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     let config = test_config();
     bootstrap::ensure_admin(&db, &config).await.unwrap();
     bootstrap::ensure_admin(&db, &config).await.unwrap(); // idempotent
 
-    let (admins,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+    let (admins,): (i64,) = db::query_as("SELECT COUNT(*) FROM users WHERE role = 'admin'")
         .fetch_one(&db)
         .await
         .unwrap();
@@ -296,7 +299,7 @@ async fn db_login_sets_secure_cookie_and_me_works() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let app = app_with_pool(db);
 
@@ -328,7 +331,7 @@ async fn db_manager_cannot_reach_admin_only_endpoints() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "manager@example.com", "manager-pass-1", true).await;
     let app = app_with_pool(db);
@@ -387,7 +390,7 @@ async fn db_deactivated_manager_loses_access_immediately() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let id = insert_manager(&db, "m2@example.com", "manager-pass-2", true).await;
     let app = app_with_pool(db.clone());
@@ -420,7 +423,7 @@ async fn db_admin_accounts_cannot_be_changed_through_the_api() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let app = app_with_pool(db);
     let res = login(&app, "admin@example.com", "admin-password-123").await;
@@ -481,7 +484,7 @@ async fn db_manager_api_key_lifecycle() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let manager_id = insert_manager(&db, "ai-owner@example.com", "manager-pass-3", true).await;
     let app = app_with_pool(db);
@@ -579,7 +582,7 @@ async fn db_deactivating_a_manager_disables_their_api_key() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let id = insert_manager(&db, "m4@example.com", "manager-pass-4", true).await;
     let app = app_with_pool(db);
@@ -630,7 +633,7 @@ async fn db_sharing_a_category_or_subject_gives_access_to_its_content() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let a_id = insert_manager(&db, "owner-a@example.com", "manager-pass-a", true).await;
     let b_id = insert_manager(&db, "editor-b@example.com", "manager-pass-b", true).await;
@@ -1170,7 +1173,7 @@ async fn db_categories_group_subjects() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "m-categories@example.com", "manager-pass-y", true).await;
     let app = app_with_pool(db);
@@ -1328,7 +1331,7 @@ async fn db_categories_belong_to_their_creator() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "owner-y@example.com", "manager-pass-1", true).await;
     insert_manager(&db, "other-y@example.com", "manager-pass-2", true).await;
@@ -1470,7 +1473,7 @@ async fn db_change_own_password_requires_the_current_one() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     let m_id = insert_manager(&db, "pw@example.com", "old-password-1", true).await;
     let app = app_with_pool(db.clone());
@@ -1617,7 +1620,7 @@ async fn db_admin_password_follows_env_but_keeps_dashboard_changes() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     let mut config = test_config();
 
     // First start: admin created from .env.
@@ -1711,7 +1714,7 @@ async fn db_cache_serves_students_but_never_outlives_an_update() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "cache-m@example.com", "manager-pass-c", true).await;
     let app = app_with_pool(db);
@@ -1889,7 +1892,7 @@ async fn db_subject_slugs_are_unique_per_category_only() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "slug-m@example.com", "manager-pass-s", true).await;
     let app = app_with_pool(db);
@@ -2006,7 +2009,7 @@ async fn db_question_text_format_defaults_to_plain_and_is_per_question() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     bootstrap::ensure_admin(&db, &test_config()).await.unwrap();
     insert_manager(&db, "fmt-m@example.com", "manager-pass-f", true).await;
     let app = app_with_pool(db);
@@ -2080,7 +2083,7 @@ async fn db_videos_follow_content_rules() {
     let Some(tdb) = common::test_db().await else {
         return;
     };
-    let db = tdb.pool.clone();
+    let db = tdb.db.clone();
     let owner_id = insert_manager(&db, "v1@example.com", "manager-pass-1", true).await;
     insert_manager(&db, "v2@example.com", "manager-pass-2", true).await;
     let app = app_with_pool(db.clone());
@@ -2131,16 +2134,20 @@ async fn db_videos_follow_content_rules() {
     assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // A linked video (inserted directly: linking asks YouTube's oEmbed over the network).
-    let video_id = sqlx::query(
+    let video_id = db::query(
+        "INSERT INTO videos (subject_id, title, youtube_id, embed_url, created_by) \
+         VALUES (?, 'Intro', 'dQw4w9WgXcQ', 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ', ?) \
+         RETURNING id",
+    )
+    .mysql(
         "INSERT INTO videos (subject_id, title, youtube_id, embed_url, created_by) \
          VALUES (?, 'Intro', 'dQw4w9WgXcQ', 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ', ?)",
     )
     .bind(subject_id)
     .bind(owner_id)
-    .execute(&db)
+    .return_id(&db)
     .await
-    .unwrap()
-    .last_insert_id() as i64;
+    .unwrap();
     let public = "/api/categories/category-vid/subjects/subject-vid/videos";
     let listed = send(&app, "GET", public, None, None).await;
     assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.json);
@@ -2297,7 +2304,7 @@ async fn db_videos_follow_content_rules() {
     let admin_filtered = send(
         &app,
         "GET",
-        &format!("/api/admin/videos?language_id=1"),
+        "/api/admin/videos?language_id=1",
         Some(&owner),
         None,
     )

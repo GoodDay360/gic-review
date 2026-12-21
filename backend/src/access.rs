@@ -21,8 +21,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::db::{self, Db, QueryBuilder};
 use serde::Serialize;
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 
 use crate::{
     auth::{AuthUser, Role},
@@ -129,24 +129,36 @@ fn access_for(
 }
 
 /// (item owner, owner name, category owner, shared with actor via category or subject)
-type AccessRow = (Option<i64>, Option<String>, Option<i64>, i64);
+type AccessRow = (
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    bool,
+    bool,
+    bool,
+    bool,
+);
 /// (id, item owner, owner name, category owner, shared with actor via category or subject)
-type AccessListRow = (i64, Option<i64>, Option<String>, Option<i64>, i64);
+type AccessListRow = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    bool,
+    bool,
+    bool,
+    bool,
+);
 
 /// Access of `actor` to one item, or `NotFound` if it doesn't exist or isn't accessible.
-pub async fn require(
-    db: &MySqlPool,
-    kind: Content,
-    id: i64,
-    actor: Actor,
-) -> AppResult<AccessInfo> {
+pub async fn require(db: &Db, kind: Content, id: i64, actor: Actor) -> AppResult<AccessInfo> {
     macro_rules! access_sql {
         ($table:literal) => {
             concat!(
                 "SELECT z.created_by, u.display_name, y.created_by, \
-                 CAST(y.shared_with_all OR sj.shared_with_all \
-                   OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) \
-                   OR EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ?) AS SIGNED) \
+                 y.shared_with_all, sj.shared_with_all, \
+                 EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?), \
+                 EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ?) \
                  FROM ",
                 $table,
                 " z JOIN subjects sj ON sj.id = z.subject_id JOIN categories y ON y.id = sj.category_id \
@@ -159,16 +171,21 @@ pub async fn require(
         Content::Review => access_sql!("interactive_reviews"),
         Content::Video => access_sql!("videos"),
     };
-    let row: Option<AccessRow> = sqlx::query_as(sql)
+    let row: Option<AccessRow> = db::query_as(sql)
         .bind(actor.id)
         .bind(actor.id)
         .bind(id)
         .fetch_optional(db)
         .await?;
-    let (owner_id, owner_name, category_owner, shared) =
+    let (owner_id, owner_name, category_owner, y_shared, sj_shared, cat_shared, subj_shared) =
         row.ok_or(AppError::NotFound(kind.label()))?;
-    let access = access_for(actor, owner_id, category_owner, shared > 0)
-        .ok_or(AppError::NotFound(kind.label()))?;
+    let access = access_for(
+        actor,
+        owner_id,
+        category_owner,
+        y_shared || sj_shared || cat_shared || subj_shared,
+    )
+    .ok_or(AppError::NotFound(kind.label()))?;
     Ok(AccessInfo {
         access,
         owner_id,
@@ -178,7 +195,7 @@ pub async fn require(
 
 /// Access info for the items `actor` can manage among `ids`, keyed by item id.
 pub async fn accessible(
-    db: &MySqlPool,
+    db: &Db,
     kind: Content,
     actor: Actor,
     ids: &[i64],
@@ -187,45 +204,63 @@ pub async fn accessible(
         return Ok(HashMap::new());
     }
     let table = kind.table();
-    let mut query = QueryBuilder::<MySql>::new(
+    let mut query = QueryBuilder::new(
         "SELECT z.id, z.created_by, u.display_name, y.created_by, \
-         CAST(y.shared_with_all OR sj.shared_with_all \
-           OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ",
+         y.shared_with_all, sj.shared_with_all, \
+         EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ",
     );
     query
         .push_bind(actor.id)
-        .push(") OR EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ")
+        .push("), EXISTS(SELECT 1 FROM subject_shares ss WHERE ss.subject_id = sj.id AND ss.user_id = ")
         .push_bind(actor.id)
-        .push(format!(
-            ") AS SIGNED) FROM {table} z JOIN subjects sj ON sj.id = z.subject_id \
-             JOIN categories y ON y.id = sj.category_id \
-             LEFT JOIN users u ON u.id = z.created_by WHERE z.id IN ("
-        ));
-    let mut list = query.separated(", ");
-    for id in ids {
-        list.push_bind(*id);
+        .push(") FROM ")
+        .push(table)
+        .push(" z JOIN subjects sj ON sj.id = z.subject_id \
+               JOIN categories y ON y.id = sj.category_id \
+               LEFT JOIN users u ON u.id = z.created_by WHERE z.id IN (");
+    {
+        let mut list = query.separated(", ");
+        for id in ids {
+            list.push_bind(*id);
+        }
     }
     query.push(")");
     let rows: Vec<AccessListRow> = query.build_query_as().fetch_all(db).await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, owner_id, owner_name, category_owner, shared)| {
-            let access = access_for(actor, owner_id, category_owner, shared > 0)?;
-            Some((
+        .filter_map(
+            |(
                 id,
-                AccessInfo {
-                    access,
+                owner_id,
+                owner_name,
+                category_owner,
+                y_shared,
+                sj_shared,
+                cat_shared,
+                subj_shared,
+            )| {
+                let access = access_for(
+                    actor,
                     owner_id,
-                    owner_name,
-                },
-            ))
-        })
+                    category_owner,
+                    y_shared || sj_shared || cat_shared || subj_shared,
+                )?;
+                Some((
+                    id,
+                    AccessInfo {
+                        access,
+                        owner_id,
+                        owner_name,
+                    },
+                ))
+            },
+        )
         .collect())
 }
 
 /// Append `AND <the item aliased `alias` is manageable by actor>` to a query (SQL twin of
 /// `access_for`), so lists can filter and paginate in the database.
-pub fn push_manageable_filter(query: &mut QueryBuilder<MySql>, alias: &str, actor: Actor) {
+pub fn push_manageable_filter(query: &mut QueryBuilder, alias: &str, actor: Actor) {
     if actor.is_admin {
         return;
     }
@@ -256,13 +291,13 @@ pub fn can_manage_category(actor: Actor, category_owner: Option<i64>) -> bool {
 
 /// Require owner rights on a category (`404` if it doesn't exist, `403 owner_only` otherwise).
 pub async fn require_category(
-    db: &MySqlPool,
+    db: &Db,
     actor: Actor,
     category_id: i64,
     what: &str,
 ) -> AppResult<()> {
     let row: Option<(Option<i64>,)> =
-        sqlx::query_as("SELECT created_by FROM categories WHERE id = ?")
+        db::query_as("SELECT created_by FROM categories WHERE id = ?")
             .bind(category_id)
             .fetch_optional(db)
             .await?;
@@ -277,22 +312,22 @@ pub async fn require_category(
 /// Add subjects to a category: its owner, an admin, or anyone the whole category is shared with
 /// (by email or with all managers). `404` if it doesn't exist, `403 owner_only` otherwise.
 pub async fn require_category_contributor(
-    db: &MySqlPool,
+    db: &Db,
     actor: Actor,
     category_id: i64,
     what: &str,
 ) -> AppResult<()> {
-    let row: Option<(Option<i64>, i64)> = sqlx::query_as(
-        "SELECT y.created_by, CAST(y.shared_with_all \
-           OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) AS SIGNED) \
+    let row: Option<(Option<i64>, bool, bool)> = db::query_as(
+        "SELECT y.created_by, y.shared_with_all, \
+           EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) \
          FROM categories y WHERE y.id = ?",
     )
     .bind(actor.id)
     .bind(category_id)
     .fetch_optional(db)
     .await?;
-    let (owner, shared) = row.ok_or(AppError::NotFound("category"))?;
-    if can_manage_category(actor, owner) || shared > 0 {
+    let (owner, shared_all, shared_with_actor) = row.ok_or(AppError::NotFound("category"))?;
+    if can_manage_category(actor, owner) || shared_all || shared_with_actor {
         Ok(())
     } else {
         Err(AppError::OwnerOnly(what.to_string()))
@@ -306,15 +341,15 @@ pub struct SharedWithMe {
     pub subjects: HashSet<i64>,
 }
 
-pub async fn shared_with(db: &MySqlPool, user_id: i64) -> AppResult<SharedWithMe> {
-    let categories: Vec<(i64,)> = sqlx::query_as(
+pub async fn shared_with(db: &Db, user_id: i64) -> AppResult<SharedWithMe> {
+    let categories: Vec<(i64,)> = db::query_as(
         "SELECT category_id FROM category_shares WHERE user_id = ? \
          UNION SELECT id FROM categories WHERE shared_with_all",
     )
     .bind(user_id)
     .fetch_all(db)
     .await?;
-    let subjects: Vec<(i64,)> = sqlx::query_as(
+    let subjects: Vec<(i64,)> = db::query_as(
         "SELECT subject_id FROM subject_shares WHERE user_id = ? \
          UNION SELECT id FROM subjects WHERE shared_with_all",
     )
@@ -330,15 +365,11 @@ pub async fn shared_with(db: &MySqlPool, user_id: i64) -> AppResult<SharedWithMe
 /// Content may only be added to (or moved into) a subject whose category you own, whose category or
 /// subject is shared with you, or anywhere if you are an admin. The error lists where you can
 /// add content, so an API client knows its options.
-pub async fn check_can_add_to_subject(
-    db: &MySqlPool,
-    actor: Actor,
-    subject_id: i64,
-) -> AppResult<()> {
+pub async fn check_can_add_to_subject(db: &Db, actor: Actor, subject_id: i64) -> AppResult<()> {
     if actor.is_admin {
         return Ok(());
     }
-    let row: Option<(i64, Option<i64>, String, String)> = sqlx::query_as(
+    let row: Option<(i64, Option<i64>, String, String)> = db::query_as(
         "SELECT y.id, y.created_by, y.name, s.name FROM subjects s JOIN categories y ON y.id = s.category_id \
          WHERE s.id = ?",
     )
@@ -354,7 +385,7 @@ pub async fn check_can_add_to_subject(
     {
         return Ok(());
     }
-    let places: Vec<(String,)> = sqlx::query_as(
+    let places: Vec<(String,)> = db::query_as(
         "SELECT y.name FROM categories y WHERE y.created_by = ? OR y.shared_with_all \
            OR EXISTS(SELECT 1 FROM category_shares ys WHERE ys.category_id = y.id AND ys.user_id = ?) \
          UNION \

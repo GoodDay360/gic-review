@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     access::{self, Actor},
     auth::RequireEditorSession,
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     state::AppState,
@@ -107,13 +108,13 @@ struct ShareAll {
 async fn shared_with_all(state: &AppState, target: Target, id: i64) -> AppResult<(bool, bool)> {
     let row: (bool, bool) = match target {
         Target::Category => {
-            sqlx::query_as("SELECT shared_with_all, shared_with_all FROM categories WHERE id = ?")
+            db::query_as("SELECT shared_with_all, shared_with_all FROM categories WHERE id = ?")
                 .bind(id)
                 .fetch_one(&state.db)
                 .await?
         }
         Target::Subject => {
-            sqlx::query_as(
+            db::query_as(
                 "SELECT s.shared_with_all, y.shared_with_all FROM subjects s \
                  JOIN categories y ON y.id = s.category_id WHERE s.id = ?",
             )
@@ -132,13 +133,13 @@ async fn shared_with_all(state: &AppState, target: Target, id: i64) -> AppResult
 async fn category_of(state: &AppState, target: Target, id: i64) -> AppResult<(i64, Option<i64>)> {
     let row: Option<(i64, Option<i64>)> = match target {
         Target::Category => {
-            sqlx::query_as("SELECT id, created_by FROM categories WHERE id = ?")
+            db::query_as("SELECT id, created_by FROM categories WHERE id = ?")
                 .bind(id)
                 .fetch_optional(&state.db)
                 .await?
         }
         Target::Subject => {
-            sqlx::query_as(
+            db::query_as(
                 "SELECT y.id, y.created_by FROM subjects s JOIN categories y ON y.id = s.category_id WHERE s.id = ?",
             )
             .bind(id)
@@ -171,7 +172,7 @@ async fn list(state: &AppState, target: Target, id: i64, actor: Actor) -> AppRes
     }
     let owner: Option<Person> = match owner_id {
         Some(owner_id) => {
-            sqlx::query_as("SELECT id AS user_id, email, display_name FROM users WHERE id = ?")
+            db::query_as("SELECT id AS user_id, email, display_name FROM users WHERE id = ?")
                 .bind(owner_id)
                 .fetch_optional(&state.db)
                 .await?
@@ -180,7 +181,7 @@ async fn list(state: &AppState, target: Target, id: i64, actor: Actor) -> AppRes
     };
     let shared_with: Vec<SharedWith> = match target {
         Target::Category => {
-            sqlx::query_as(
+            db::query_as(
                 "SELECT u.id AS user_id, u.email, u.display_name, s.created_at AS shared_at \
                  FROM category_shares s JOIN users u ON u.id = s.user_id \
                  WHERE s.category_id = ? ORDER BY s.created_at, u.display_name",
@@ -190,7 +191,7 @@ async fn list(state: &AppState, target: Target, id: i64, actor: Actor) -> AppRes
             .await?
         }
         Target::Subject => {
-            sqlx::query_as(
+            db::query_as(
                 "SELECT u.id AS user_id, u.email, u.display_name, s.created_at AS shared_at \
                  FROM subject_shares s JOIN users u ON u.id = s.user_id \
                  WHERE s.subject_id = ? ORDER BY s.created_at, u.display_name",
@@ -228,7 +229,7 @@ async fn add(
     }
     // Only active staff accounts (managers or admins) can receive access.
     let found: Option<(i64,)> =
-        sqlx::query_as("SELECT id FROM users WHERE email = ? AND is_active = TRUE")
+        db::query_as("SELECT id FROM users WHERE email = ? AND is_active = TRUE")
             .bind(&email)
             .fetch_optional(&state.db)
             .await?;
@@ -249,8 +250,13 @@ async fn add(
     }
     let res = match target {
         Target::Category => {
-            sqlx::query(
-                "INSERT IGNORE INTO category_shares (category_id, user_id, granted_by) VALUES (?, ?, ?)",
+            db::query(
+                "INSERT INTO category_shares (category_id, user_id, granted_by) \
+                 VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            )
+            .mysql(
+                "INSERT IGNORE INTO category_shares (category_id, user_id, granted_by) \
+                 VALUES (?, ?, ?)",
             )
             .bind(id)
             .bind(target_id)
@@ -258,14 +264,21 @@ async fn add(
             .execute(&state.db)
             .await?
         }
-        Target::Subject => sqlx::query(
-            "INSERT IGNORE INTO subject_shares (subject_id, user_id, granted_by) VALUES (?, ?, ?)",
-        )
-        .bind(id)
-        .bind(target_id)
-        .bind(actor.id)
-        .execute(&state.db)
-        .await?,
+        Target::Subject => {
+            db::query(
+                "INSERT INTO subject_shares (subject_id, user_id, granted_by) \
+                 VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            )
+            .mysql(
+                "INSERT IGNORE INTO subject_shares (subject_id, user_id, granted_by) \
+                 VALUES (?, ?, ?)",
+            )
+            .bind(id)
+            .bind(target_id)
+            .bind(actor.id)
+            .execute(&state.db)
+            .await?
+        }
     };
     if res.rows_affected() == 0 {
         return Err(AppError::Conflict(format!("already shared with {email}")));
@@ -289,14 +302,14 @@ async fn remove(
     }
     match target {
         Target::Category => {
-            sqlx::query("DELETE FROM category_shares WHERE category_id = ? AND user_id = ?")
+            db::query("DELETE FROM category_shares WHERE category_id = ? AND user_id = ?")
                 .bind(id)
                 .bind(target_id)
                 .execute(&state.db)
                 .await?
         }
         Target::Subject => {
-            sqlx::query("DELETE FROM subject_shares WHERE subject_id = ? AND user_id = ?")
+            db::query("DELETE FROM subject_shares WHERE subject_id = ? AND user_id = ?")
                 .bind(id)
                 .bind(target_id)
                 .execute(&state.db)
@@ -335,14 +348,14 @@ async fn set_all(
     }
     match target {
         Target::Category => {
-            sqlx::query("UPDATE categories SET shared_with_all = ? WHERE id = ?")
+            db::query("UPDATE categories SET shared_with_all = ? WHERE id = ?")
                 .bind(enabled)
                 .bind(id)
                 .execute(&state.db)
                 .await?
         }
         Target::Subject => {
-            sqlx::query("UPDATE subjects SET shared_with_all = ? WHERE id = ?")
+            db::query("UPDATE subjects SET shared_with_all = ? WHERE id = ?")
                 .bind(enabled)
                 .bind(id)
                 .execute(&state.db)

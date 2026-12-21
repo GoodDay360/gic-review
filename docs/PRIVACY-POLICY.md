@@ -66,7 +66,7 @@ We use these services to run the site. They process data only to provide their s
 |---|---|
 | Google / YouTube | hosting and playing videos (YouTube API Services) |
 | Cloudflare (R2) | storing and serving images and interactive review pages |
-| Our hosting providers (e.g. Render, a managed MySQL host) | running the website, the API and the database |
+| Our hosting providers (e.g. Render, a managed PostgreSQL host) | running the website, the API and the database |
 
 We don't sell, rent or share personal data with anyone else, and we don't use it for advertising.
 

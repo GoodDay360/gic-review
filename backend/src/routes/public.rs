@@ -9,11 +9,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::QueryBuilder;
 
 use crate::{
     access::{self, Actor, Content},
     auth::MaybeEditor,
+    db::{self, QueryBuilder},
     error::{AppError, AppResult},
     models::{
         CategoryRow, Page, PageQuery, ReviewDto, ReviewRow, SubjectDto, SubjectRow, VideoDto,
@@ -53,7 +53,7 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
-    let db_ok = sqlx::query("SELECT 1").execute(&state.db).await.is_ok();
+    let db_ok = db::query("SELECT 1").execute(&state.db).await.is_ok();
     let status = if db_ok {
         StatusCode::OK
     } else {
@@ -71,14 +71,14 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 #[derive(sqlx::FromRow)]
 struct SubjectStats {
     id: i64,
-    // MySQL returns EXISTS/COUNT as BIGINT, so decode as integers.
+    // PostgreSQL returns COUNT as BIGINT, so decode as integers.
     review_count: i64,
     quiz_count: i64,
     video_count: i64,
 }
 
 async fn subject_stats(state: &AppState) -> AppResult<Vec<SubjectStats>> {
-    Ok(sqlx::query_as(
+    Ok(db::query_as(
         "SELECT s.id, \
            (SELECT COUNT(*) FROM interactive_reviews r WHERE r.subject_id = s.id AND r.is_published = TRUE) AS review_count, \
            (SELECT COUNT(*) FROM quizzes z WHERE z.subject_id = s.id AND z.is_published = TRUE) AS quiz_count, \
@@ -90,7 +90,7 @@ async fn subject_stats(state: &AppState) -> AppResult<Vec<SubjectStats>> {
 }
 
 pub async fn all_categories(state: &AppState) -> AppResult<Vec<CategoryRow>> {
-    Ok(sqlx::query_as(concat!(
+    Ok(db::query_as(concat!(
         "SELECT ",
         category_columns!(),
         " FROM categories ORDER BY sort_order, name"
@@ -101,7 +101,7 @@ pub async fn all_categories(state: &AppState) -> AppResult<Vec<CategoryRow>> {
 
 /// All subjects (ordered by category, then subject order), with their category and stats.
 pub async fn all_subjects(state: &AppState) -> AppResult<Vec<SubjectDto>> {
-    let rows: Vec<SubjectRow> = sqlx::query_as(concat!(
+    let rows: Vec<SubjectRow> = db::query_as(concat!(
         "SELECT ",
         subject_columns!(),
         " FROM subjects ORDER BY sort_order, name"
@@ -145,20 +145,20 @@ pub async fn subjects_for_category(
     limit: Option<i64>,
     offset: i64,
 ) -> AppResult<(Vec<SubjectDto>, bool)> {
-    let mut query = QueryBuilder::<sqlx::MySql>::new(concat!(
+    let mut query = QueryBuilder::new(
         "SELECT s.id, s.category_id, s.slug, s.name, s.description, s.color, s.sort_order, \
          s.created_at, s.updated_at FROM subjects s JOIN categories y ON y.id = s.category_id \
-         WHERE y.slug = "
-    ));
+         WHERE y.slug = ",
+    );
     query.push_bind(category_slug);
     if let Some(search) = search {
         let pattern = format!("%{search}%");
         query
-            .push(" AND (s.name LIKE ")
+            .push(" AND (LOWER(s.name) LIKE LOWER(")
             .push_bind(pattern.clone())
-            .push(" OR COALESCE(s.description, '') LIKE ")
+            .push(") OR LOWER(COALESCE(s.description, '')) LIKE LOWER(")
             .push_bind(pattern)
-            .push(")");
+            .push("))");
     }
     query.push(" ORDER BY y.sort_order, y.name, s.sort_order, s.name");
     if let Some(limit) = limit {
@@ -282,7 +282,7 @@ async fn reviews_of(
     q: PageQuery,
 ) -> AppResult<axum::response::Response> {
     if q.search.is_none() && q.slug.is_none() && q.offset.is_none() && q.limit.is_none() {
-        let rows: Vec<ReviewRow> = sqlx::query_as(concat!(
+        let rows: Vec<ReviewRow> = db::query_as(concat!(
             "SELECT ",
             review_columns!(),
             " FROM interactive_reviews \
@@ -298,23 +298,24 @@ async fn reviews_of(
         return Ok(Json(items).into_response());
     }
     let search = q.search();
-    let pattern = search.as_ref().map(|s| format!("%{s}%"));
+    let pattern = search
+        .as_ref()
+        .map(|s| format!("%{s}%"))
+        .unwrap_or_else(|| "%".to_string());
     let limit = q.limit();
-    let mut rows: Vec<ReviewRow> = sqlx::query_as(concat!(
+    let mut rows: Vec<ReviewRow> = db::query_as(concat!(
         "SELECT ",
         review_columns!(),
         " FROM interactive_reviews \
          WHERE subject_id = ? AND is_published = TRUE \
-        AND (? IS NULL OR slug = ?) \
-         AND (? IS NULL OR title LIKE ? OR slug LIKE ?) \
+        AND slug = COALESCE(?, slug) \
+         AND (LOWER(title) LIKE LOWER(?) OR LOWER(slug) LIKE LOWER(?)) \
          ORDER BY sort_order, title LIMIT ? OFFSET ?"
     ))
     .bind(subject.id)
     .bind(q.slug.as_deref())
-    .bind(q.slug.as_deref())
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
+    .bind(&pattern)
+    .bind(&pattern)
     .bind(limit + 1)
     .bind(q.offset())
     .fetch_all(&state.db)
@@ -346,7 +347,7 @@ async fn list_video_languages(
     Path(p): Path<SubjectPath>,
 ) -> AppResult<Json<Vec<VideoLanguage>>> {
     let subject = find_subject(&state, Some(&p.slug), &p.subject).await?;
-    let languages = sqlx::query_as(
+    let languages = db::query_as(
         "SELECT l.id, l.name, COUNT(v.id) AS video_count FROM video_languages l \
          LEFT JOIN videos v ON v.language_id = l.id AND v.subject_id = ? \
          AND v.is_published = TRUE \
@@ -372,25 +373,25 @@ async fn list_videos(
         offset: q.offset,
         limit: q.limit,
     };
-    let pattern = page.search().map(|s| format!("%{s}%"));
+    let pattern = page
+        .search()
+        .map(|s| format!("%{s}%"))
+        .unwrap_or_else(|| "%".to_string());
     let limit = page.limit();
-    let mut rows: Vec<VideoRow> = sqlx::query_as(concat!(
+    let mut rows: Vec<VideoRow> = db::query_as(concat!(
         "SELECT ",
         video_columns!(),
         " FROM videos WHERE subject_id = ? AND is_published = TRUE \
-         AND (? IS NULL OR id = ?) \
-         AND (? IS NULL OR language_id = ?) \
-         AND (? IS NULL OR title LIKE ? OR COALESCE(description, '') LIKE ?) \
+         AND id = COALESCE(?, id) \
+         AND language_id = COALESCE(?, language_id) \
+         AND (LOWER(title) LIKE LOWER(?) OR LOWER(COALESCE(description, '')) LIKE LOWER(?)) \
          ORDER BY sort_order, title, id LIMIT ? OFFSET ?"
     ))
     .bind(subject.id)
     .bind(q.id)
-    .bind(q.id)
     .bind(q.language_id)
-    .bind(q.language_id)
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
+    .bind(&pattern)
+    .bind(&pattern)
     .bind(limit + 1)
     .bind(page.offset())
     .fetch_all(&state.db)

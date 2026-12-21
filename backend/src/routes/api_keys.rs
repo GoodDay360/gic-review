@@ -17,6 +17,7 @@ use crate::{
         self, ApiScope, DISPLAY_PREFIX_LEN, MAX_ACTIVE_KEYS_PER_USER, join_scopes, parse_scopes,
     },
     auth::{RequireAdmin, RequireEditorSession, RequireSession, Role},
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     state::AppState,
@@ -95,7 +96,7 @@ impl From<KeyRow> for ApiKeyDto {
 }
 
 async fn load(state: &AppState, id: i64) -> AppResult<KeyRow> {
-    sqlx::query_as(concat!(key_select!(), "WHERE k.id = ?"))
+    db::query_as(concat!(key_select!(), "WHERE k.id = ?"))
         .bind(id)
         .fetch_optional(&state.db)
         .await?
@@ -107,7 +108,7 @@ async fn list_mine(
     RequireEditorSession(user): RequireEditorSession,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<ApiKeyDto>>> {
-    let rows: Vec<KeyRow> = sqlx::query_as(concat!(
+    let rows: Vec<KeyRow> = db::query_as(concat!(
         key_select!(),
         "WHERE k.user_id = ? ORDER BY k.created_at DESC, k.id DESC LIMIT 50"
     ))
@@ -128,11 +129,10 @@ async fn list_all(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Vec<ApiKeyDto>>> {
-    let rows: Vec<KeyRow> = sqlx::query_as(concat!(
+    let rows: Vec<KeyRow> = db::query_as(concat!(
         key_select!(),
-        "WHERE (? IS NULL OR k.user_id = ?) ORDER BY u.display_name, k.created_at DESC LIMIT 500"
+        "WHERE k.user_id = COALESCE(?, k.user_id) ORDER BY u.display_name, k.created_at DESC LIMIT 500"
     ))
-    .bind(q.user_id)
     .bind(q.user_id)
     .fetch_all(&state.db)
     .await?;
@@ -192,31 +192,37 @@ async fn create_key(
     let key = api_keys::generate();
     let mut tx = state.db.begin().await?;
     // Lock the user row so two parallel requests cannot both pass the limit check.
-    sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
+    db::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
         .bind(user.id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
     if body.replace_existing {
-        sqlx::query(
+        db::query(
             "UPDATE api_keys SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL",
         )
         .bind(user.id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
     }
-    let (active,): (i64,) = sqlx::query_as(
+    let (active,): (i64,) = db::query_as(
         "SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL \
          AND (expires_at IS NULL OR expires_at > NOW())",
     )
     .bind(user.id)
-    .fetch_one(&mut *tx)
+    .fetch_one_tx(&mut tx)
     .await?;
     if active >= MAX_ACTIVE_KEYS_PER_USER {
         return Err(AppError::Conflict(
             "you already have an active API key; regenerate it or revoke it first".into(),
         ));
     }
-    let res = sqlx::query(
+    let expires_in_days = body.expires_in_days.map(|d| d as i32);
+    let new_id = db::query(
+        "INSERT INTO api_keys (user_id, name, key_prefix, key_hash, scopes, expires_at) \
+         VALUES (?, ?, ?, ?, ?, CASE WHEN ?::integer IS NULL THEN NULL \
+           ELSE NOW() + make_interval(days => ?::integer) END) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO api_keys (user_id, name, key_prefix, key_hash, scopes, expires_at) \
          VALUES (?, ?, ?, ?, ?, IF(? IS NULL, NULL, NOW() + INTERVAL ? DAY))",
     )
@@ -225,13 +231,13 @@ async fn create_key(
     .bind(&key[..DISPLAY_PREFIX_LEN])
     .bind(api_keys::hash(&key))
     .bind(join_scopes(&scopes))
-    .bind(body.expires_in_days)
-    .bind(body.expires_in_days)
-    .execute(&mut *tx)
+    .bind(expires_in_days)
+    .bind(expires_in_days)
+    .return_id_tx(&mut tx)
     .await?;
     tx.commit().await?;
 
-    let row = load(&state, res.last_insert_id() as i64).await?;
+    let row = load(&state, new_id).await?;
     tracing::info!(user_id = user.id, key_id = row.id, "API key created");
     Ok((
         StatusCode::CREATED,
@@ -253,7 +259,7 @@ async fn revoke_key(
         // Don't reveal that another user's key exists.
         return Err(AppError::NotFound("API key"));
     }
-    sqlx::query("UPDATE api_keys SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL")
+    db::query("UPDATE api_keys SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL")
         .bind(id)
         .execute(&state.db)
         .await?;

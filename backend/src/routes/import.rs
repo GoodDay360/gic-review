@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::{
     access::{self, Actor},
     auth::{QuizManager, RequireEditor},
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     images,
@@ -222,7 +223,7 @@ async fn import_quiz(
             ));
         }
     };
-    let subject_exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM subjects WHERE id = ?")
+    let subject_exists: Option<(i64,)> = db::query_as("SELECT id FROM subjects WHERE id = ?")
         .bind(subject_id)
         .fetch_optional(&state.db)
         .await?;
@@ -250,7 +251,11 @@ async fn import_quiz(
     let mut uploaded: Vec<String> = Vec::new();
     let result = async {
         let mut tx = state.db.begin().await?;
-        let res = sqlx::query(
+        let quiz_id = db::query(
+            "INSERT INTO quizzes (subject_id, title, description, is_published, created_by) \
+             VALUES (?, ?, ?, FALSE, ?) RETURNING id",
+        )
+        .mysql(
             "INSERT INTO quizzes (subject_id, title, description, is_published, created_by) \
              VALUES (?, ?, ?, FALSE, ?)",
         )
@@ -258,15 +263,14 @@ async fn import_quiz(
         .bind(&title)
         .bind(&description)
         .bind(user.id)
-        .execute(&mut *tx)
+        .return_id_tx(&mut tx)
         .await?;
-        let quiz_id = res.last_insert_id() as i64;
 
         let cover_key = resolve(&state, quiz_id, &cover, &mut uploaded).await?;
-        sqlx::query("UPDATE quizzes SET cover_image_key = ? WHERE id = ?")
+        db::query("UPDATE quizzes SET cover_image_key = ? WHERE id = ?")
             .bind(&cover_key)
             .bind(quiz_id)
-            .execute(&mut *tx)
+            .execute_tx(&mut tx)
             .await?;
 
         for (pos, p) in planned.into_iter().enumerate() {

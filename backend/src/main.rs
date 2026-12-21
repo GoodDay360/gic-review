@@ -11,7 +11,6 @@ use gic_review_api::{
     storage::Storage,
     youtube::YouTube,
 };
-use sqlx::mysql::MySqlPoolOptions;
 use tokio::sync::Semaphore;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -42,21 +41,21 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing::info!(?config, "configuration loaded");
 
-    let connect = config.connect_options();
-    let db = MySqlPoolOptions::new()
-        .max_connections(10)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect_with(connect)
+    let db = config
+        .connect_config()
+        .connect(10, Duration::from_secs(10))
         .await
         .with_context(|| {
             format!(
-                "could not connect to MySQL at {}:{} (database '{}'); check DB_* in backend/.env",
-                config.db_host, config.db_port, config.db_name
+                "could not connect to {} at {}:{} (database '{}'); check DB_* in backend/.env",
+                config.db_type.as_str(),
+                config.db_host,
+                config.db_port,
+                config.db_name
             )
         })?;
 
-    sqlx::migrate!("./migrations")
-        .run(&db)
+    gic_review_api::db::run_migrations(&db, config.db_type)
         .await
         .context("running database migrations failed")?;
     bootstrap::ensure_admin(&db, &config).await?;
@@ -135,19 +134,18 @@ async fn migrate_only() -> anyhow::Result<()> {
             std::process::exit(1);
         }
     };
-    let db = MySqlPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
+    let db = options
+        .connect(1, Duration::from_secs(10))
         .await
-        .context("could not connect to MySQL; check DB_* in backend/.env")?;
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&db)
+        .context("could not connect to the database; check DB_* in backend/.env")?;
+    gic_review_api::db::run_migrations(&db, options.db_type)
         .await
         .context("running database migrations failed")?;
     println!(
         "Database is up to date ({} migrations).",
-        migrator.iter().count()
+        gic_review_api::db::migrations(options.db_type)
+            .iter()
+            .count()
     );
     Ok(())
 }

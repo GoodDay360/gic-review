@@ -3,6 +3,7 @@
 
 use std::{collections::HashSet, ops::Deref};
 
+use crate::db::{self, DbTx, QueryBuilder};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -11,7 +12,6 @@ use axum::{
     routing::{get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{MySql, QueryBuilder, Transaction};
 
 use crate::{
     access::{self, AccessInfo, Actor, Content},
@@ -186,12 +186,17 @@ impl QuestionInput {
 
 /// Insert a (normalized) question and its options inside a transaction. Returns the new id.
 pub async fn insert_question(
-    tx: &mut Transaction<'_, MySql>,
+    tx: &mut DbTx<'_>,
     quiz_id: i64,
     position: i32,
     q: &QuestionInput,
 ) -> AppResult<i64> {
-    let res = sqlx::query(
+    let question_id = db::query(
+        "INSERT INTO questions (quiz_id, position, prompt, image_key, image_alt, answer_text, \
+         answer_image_key, answer_image_alt, explanation, explanation_image_key, multi_select, \
+         text_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO questions (quiz_id, position, prompt, image_key, image_alt, answer_text, \
          answer_image_key, answer_image_alt, explanation, explanation_image_key, multi_select, \
          text_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -208,20 +213,19 @@ pub async fn insert_question(
     .bind(&q.explanation_image_key)
     .bind(q.multi_select)
     .bind(q.text_format.as_str())
-    .execute(&mut **tx)
+    .return_id_tx(tx)
     .await?;
-    let question_id = res.last_insert_id() as i64;
     insert_options(tx, question_id, &q.options).await?;
     Ok(question_id)
 }
 
 async fn insert_options(
-    tx: &mut Transaction<'_, MySql>,
+    tx: &mut DbTx<'_>,
     question_id: i64,
     options: &[OptionInput],
 ) -> AppResult<()> {
     for (i, o) in options.iter().enumerate() {
-        sqlx::query(
+        db::query(
             "INSERT INTO question_options (question_id, position, text, image_key, image_alt, is_correct) \
              VALUES (?, ?, ?, ?, ?, ?)",
         )
@@ -231,14 +235,14 @@ async fn insert_options(
         .bind(&o.image_key)
         .bind(&o.image_alt)
         .bind(o.is_correct)
-        .execute(&mut **tx)
+        .execute_tx(tx)
         .await?;
     }
     Ok(())
 }
 
 async fn ensure_subject(state: &AppState, subject_id: i64) -> AppResult<()> {
-    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM subjects WHERE id = ?")
+    let exists: Option<(i64,)> = db::query_as("SELECT id FROM subjects WHERE id = ?")
         .bind(subject_id)
         .fetch_optional(&state.db)
         .await?;
@@ -294,7 +298,7 @@ async fn list_quizzes(
     let actor = Actor::of(&user);
     let page = q.page();
     let limit = q.is_paged().then(|| page.limit());
-    let mut query = QueryBuilder::<MySql>::new(concat!(
+    let mut query = QueryBuilder::new(concat!(
         "SELECT ",
         quiz_columns!(),
         " FROM quizzes z WHERE TRUE"
@@ -311,11 +315,11 @@ async fn list_quizzes(
     if let Some(search) = page.search() {
         let pattern = format!("%{search}%");
         query
-            .push(" AND (z.title LIKE ")
+            .push(" AND (LOWER(z.title) LIKE LOWER(")
             .push_bind(pattern.clone())
-            .push(" OR COALESCE(z.description, '') LIKE ")
+            .push(") OR LOWER(COALESCE(z.description, '')) LIKE LOWER(")
             .push_bind(pattern)
-            .push(")");
+            .push("))");
     }
     access::push_manageable_filter(&mut query, "z", actor);
     query.push(" ORDER BY z.created_at DESC, z.id DESC");
@@ -370,7 +374,11 @@ async fn create_quiz(
     ensure_subject(&state, body.subject_id).await?;
     access::check_can_add_to_subject(&state.db, Actor::of(&user), body.subject_id).await?;
     // New quizzes always start unpublished.
-    let res = sqlx::query(
+    let id = db::query(
+        "INSERT INTO quizzes (subject_id, title, description, cover_image_key, is_published, created_by) \
+         VALUES (?, ?, ?, ?, FALSE, ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO quizzes (subject_id, title, description, cover_image_key, is_published, created_by) \
          VALUES (?, ?, ?, ?, FALSE, ?)",
     )
@@ -379,9 +387,8 @@ async fn create_quiz(
     .bind(&body.description)
     .bind(&body.cover_image_key)
     .bind(user.id)
-    .execute(&state.db)
+    .return_id(&state.db)
     .await?;
-    let id = res.last_insert_id() as i64;
     Ok((
         StatusCode::CREATED,
         Json(load_quiz(&state, id, Actor::of(&user)).await?),
@@ -400,7 +407,7 @@ async fn update_quiz(
     if body.subject_id != existing.summary.subject_id {
         access::check_can_add_to_subject(&state.db, Actor::of(&user), body.subject_id).await?;
     }
-    sqlx::query(
+    db::query(
         "UPDATE quizzes SET subject_id = ?, title = ?, description = ?, cover_image_key = ? WHERE id = ?",
     )
     .bind(body.subject_id)
@@ -434,7 +441,7 @@ async fn delete_quiz(
     keys.extend(quiz.summary.cover_image_key.clone());
 
     // Questions and options are removed by ON DELETE CASCADE.
-    sqlx::query("DELETE FROM quizzes WHERE id = ?")
+    db::query("DELETE FROM quizzes WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await?;
@@ -461,7 +468,7 @@ async fn set_published(
                 .into(),
         ));
     }
-    sqlx::query("UPDATE quizzes SET is_published = ? WHERE id = ?")
+    db::query("UPDATE quizzes SET is_published = ? WHERE id = ?")
         .bind(body.is_published)
         .bind(id)
         .execute(&state.db)
@@ -511,7 +518,7 @@ async fn update_question(
     let old_keys: HashSet<String> = question_image_keys(existing).into_iter().collect();
 
     let mut tx = state.db.begin().await?;
-    sqlx::query(
+    db::query(
         "UPDATE questions SET prompt = ?, image_key = ?, image_alt = ?, answer_text = ?, \
          answer_image_key = ?, answer_image_alt = ?, explanation = ?, explanation_image_key = ?, \
          multi_select = ?, text_format = ? WHERE id = ? AND quiz_id = ?",
@@ -528,12 +535,12 @@ async fn update_question(
     .bind(body.text_format.as_str())
     .bind(qid)
     .bind(id)
-    .execute(&mut *tx)
+    .execute_tx(&mut tx)
     .await?;
     // Options are replaced as a whole; simpler and keeps positions consistent.
-    sqlx::query("DELETE FROM question_options WHERE question_id = ?")
+    db::query("DELETE FROM question_options WHERE question_id = ?")
         .bind(qid)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
     insert_options(&mut tx, qid, &body.options).await?;
     tx.commit().await?;
@@ -559,7 +566,7 @@ async fn delete_question(
         .ok_or(AppError::NotFound("question"))?;
     let keys = question_image_keys(existing);
 
-    sqlx::query("DELETE FROM questions WHERE id = ? AND quiz_id = ?")
+    db::query("DELETE FROM questions WHERE id = ? AND quiz_id = ?")
         .bind(qid)
         .bind(id)
         .execute(&state.db)
@@ -589,11 +596,11 @@ async fn reorder_questions(
     }
     let mut tx = state.db.begin().await?;
     for (pos, qid) in body.question_ids.iter().enumerate() {
-        sqlx::query("UPDATE questions SET position = ? WHERE id = ? AND quiz_id = ?")
+        db::query("UPDATE questions SET position = ? WHERE id = ? AND quiz_id = ?")
             .bind(pos as i32)
             .bind(qid)
             .bind(id)
-            .execute(&mut *tx)
+            .execute_tx(&mut tx)
             .await?;
     }
     tx.commit().await?;

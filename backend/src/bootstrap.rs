@@ -10,7 +10,7 @@
 //! "Last applied" is tracked with an Argon2 hash in `users.env_password_hash`.
 //! The password itself is never logged.
 
-use sqlx::MySqlPool;
+use crate::db::{self, Db};
 
 use crate::{
     auth::{hash_password, verify_password},
@@ -25,8 +25,8 @@ async fn verify(password: String, hash: String) -> anyhow::Result<bool> {
     Ok(tokio::task::spawn_blocking(move || verify_password(&password, &hash)).await?)
 }
 
-pub async fn ensure_admin(db: &MySqlPool, config: &Config) -> anyhow::Result<()> {
-    let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
+pub async fn ensure_admin(db: &Db, config: &Config) -> anyhow::Result<()> {
+    let row: Option<(i64, String, String, Option<String>)> = db::query_as(
         "SELECT id, role, password_hash, env_password_hash FROM users WHERE email = ?",
     )
     .bind(&config.admin_email)
@@ -35,7 +35,7 @@ pub async fn ensure_admin(db: &MySqlPool, config: &Config) -> anyhow::Result<()>
 
     let Some((id, role, password_hash, env_hash)) = row else {
         let new_hash = hash(config.admin_password.clone()).await?;
-        sqlx::query(
+        db::query(
             "INSERT INTO users (email, password_hash, env_password_hash, display_name, role, is_active) \
              VALUES (?, ?, ?, 'Administrator', 'admin', TRUE)",
         )
@@ -70,7 +70,7 @@ pub async fn ensure_admin(db: &MySqlPool, config: &Config) -> anyhow::Result<()>
     // just remember it.
     if env_hash.is_none() && verify(config.admin_password.clone(), password_hash).await? {
         let new_hash = hash(config.admin_password.clone()).await?;
-        sqlx::query("UPDATE users SET env_password_hash = ? WHERE id = ?")
+        db::query("UPDATE users SET env_password_hash = ? WHERE id = ?")
             .bind(new_hash)
             .bind(id)
             .execute(db)
@@ -80,7 +80,7 @@ pub async fn ensure_admin(db: &MySqlPool, config: &Config) -> anyhow::Result<()>
 
     // ADMIN_PASSWORD changed in .env: apply it and sign out the admin's sessions.
     let new_hash = hash(config.admin_password.clone()).await?;
-    sqlx::query(
+    db::query(
         "UPDATE users SET password_hash = ?, env_password_hash = ?, \
          session_version = session_version + 1, is_active = TRUE WHERE id = ?",
     )

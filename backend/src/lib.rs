@@ -1,4 +1,4 @@
-//! GIC Review API: Axum + Tokio + SQLx (MySQL) + Cloudflare R2.
+//! GIC Review API: Axum + Tokio + SQLx (PostgreSQL) + Cloudflare R2.
 
 pub mod access;
 pub mod api_keys;
@@ -7,6 +7,7 @@ pub mod bootstrap;
 pub mod cache;
 pub mod config;
 pub mod csrf;
+pub mod db;
 pub mod error;
 pub mod extract;
 pub mod html_minify;

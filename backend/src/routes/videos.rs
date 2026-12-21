@@ -13,6 +13,7 @@
 //!
 //! Access rules are the same as for quizzes and reviews (see `access`).
 
+use crate::db::{self, Db, DbTx, QueryBuilder};
 use axum::{
     Json, Router,
     body::Body,
@@ -22,7 +23,6 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{MySql, QueryBuilder};
 
 use crate::{
     access::{self, AccessInfo, Actor, Content},
@@ -72,7 +72,7 @@ pub struct ManagedVideo {
 }
 
 async fn load(state: &AppState, id: i64) -> AppResult<VideoRow> {
-    sqlx::query_as(concat!(
+    db::query_as(concat!(
         "SELECT ",
         video_columns!(),
         " FROM videos WHERE id = ?"
@@ -124,7 +124,7 @@ async fn check_language(state: &AppState, language_id: Option<i64>) -> AppResult
     let Some(id) = language_id else {
         return Ok(DEFAULT_VIDEO_LANGUAGE_ID);
     };
-    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM video_languages WHERE id = ?")
+    let exists: Option<(i64,)> = db::query_as("SELECT id FROM video_languages WHERE id = ?")
         .bind(id)
         .fetch_optional(&state.db)
         .await?;
@@ -134,7 +134,7 @@ async fn check_language(state: &AppState, language_id: Option<i64>) -> AppResult
 }
 
 async fn check_subject(state: &AppState, actor: Actor, subject_id: i64) -> AppResult<()> {
-    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM subjects WHERE id = ?")
+    let exists: Option<(i64,)> = db::query_as("SELECT id FROM subjects WHERE id = ?")
         .bind(subject_id)
         .fetch_optional(&state.db)
         .await?;
@@ -156,7 +156,7 @@ async fn list_videos(
     let actor = Actor::of(&user);
     let page = q.page();
     let limit = q.is_paged().then(|| page.limit());
-    let mut query = QueryBuilder::<MySql>::new(concat!(
+    let mut query = QueryBuilder::new(concat!(
         "SELECT ",
         video_columns!(),
         " FROM videos WHERE TRUE"
@@ -180,11 +180,11 @@ async fn list_videos(
     if let Some(search) = page.search() {
         let pattern = format!("%{search}%");
         query
-            .push(" AND (videos.title LIKE ")
+            .push(" AND (LOWER(videos.title) LIKE LOWER(")
             .push_bind(pattern.clone())
-            .push(" OR COALESCE(videos.description, '') LIKE ")
+            .push(") OR LOWER(COALESCE(videos.description, '')) LIKE LOWER(")
             .push_bind(pattern)
-            .push(")");
+            .push("))");
     }
     access::push_manageable_filter(&mut query, "videos", actor);
     query.push(" ORDER BY subject_id, sort_order, title, id");
@@ -260,7 +260,7 @@ async fn list_languages(
 }
 
 async fn all_languages(state: &AppState) -> AppResult<Vec<VideoLanguage>> {
-    Ok(sqlx::query_as(
+    Ok(db::query_as(
         "SELECT l.id, l.name, (SELECT COUNT(*) FROM videos v WHERE v.language_id = l.id) \
          AS video_count FROM video_languages l ORDER BY l.id",
     )
@@ -285,22 +285,23 @@ async fn create_language(
             "name: is required (max 50 characters)".into(),
         ));
     }
-    // The column's collation ignores case, so "khmer" matches "Khmer".
-    let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM video_languages WHERE name = ?")
-        .bind(&name)
-        .fetch_optional(&state.db)
-        .await?;
+    // Language names are unique and matched case-insensitively ("khmer" matches "Khmer").
+    let existing: Option<(i64,)> =
+        db::query_as("SELECT id FROM video_languages WHERE lower(name) = lower(?)")
+            .bind(&name)
+            .fetch_optional(&state.db)
+            .await?;
     if existing.is_some() {
         return Err(AppError::Conflict(format!(
             "the language {name} already exists"
         )));
     }
-    let id = sqlx::query("INSERT INTO video_languages (name, created_by) VALUES (?, ?)")
+    let id = db::query("INSERT INTO video_languages (name, created_by) VALUES (?, ?) RETURNING id")
+        .mysql("INSERT INTO video_languages (name, created_by) VALUES (?, ?)")
         .bind(&name)
         .bind(user.id)
-        .execute(&state.db)
-        .await?
-        .last_insert_id() as i64;
+        .return_id(&state.db)
+        .await?;
     Ok((
         StatusCode::CREATED,
         Json(VideoLanguage {
@@ -375,11 +376,13 @@ struct NewVideo<'a> {
     created_by: i64,
 }
 
-async fn insert_video<'e, E>(db: E, v: NewVideo<'_>) -> AppResult<i64>
-where
-    E: sqlx::Executor<'e, Database = MySql>,
-{
-    let res = sqlx::query(
+fn insert_video_query(v: NewVideo<'_>) -> db::DbQuery {
+    db::query(
+        "INSERT INTO videos (subject_id, title, description, language_id, youtube_id, embed_url, \
+         uploaded_by_site, sort_order, is_published, created_by) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO videos (subject_id, title, description, language_id, youtube_id, embed_url, \
          uploaded_by_site, sort_order, is_published, created_by) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -394,9 +397,14 @@ where
     .bind(v.sort_order)
     .bind(v.is_published)
     .bind(v.created_by)
-    .execute(db)
-    .await?;
-    Ok(res.last_insert_id() as i64)
+}
+
+async fn insert_video(db: &Db, v: NewVideo<'_>) -> AppResult<i64> {
+    Ok(insert_video_query(v).return_id(db).await?)
+}
+
+async fn insert_video_tx(tx: &mut DbTx<'_>, v: NewVideo<'_>) -> AppResult<i64> {
+    Ok(insert_video_query(v).return_id_tx(tx).await?)
 }
 
 // ---------- edit / delete ----------
@@ -458,7 +466,7 @@ async fn update_video(
             );
         }
     }
-    sqlx::query(
+    db::query(
         "UPDATE videos SET subject_id = ?, title = ?, description = ?, language_id = ?, \
          sort_order = ?, is_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
@@ -497,7 +505,7 @@ async fn delete_video(
         // Delete on YouTube first: if that fails, the video stays listed here so it can be retried.
         state.youtube.delete(&existing.youtube_id).await?;
     }
-    sqlx::query("DELETE FROM videos WHERE id = ?")
+    db::query("DELETE FROM videos WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await?;
@@ -595,10 +603,13 @@ async fn start_upload(
     let language_id = check_language(&state, body.language_id).await?;
     check_subject(&state, actor, body.subject_id).await?;
 
-    sqlx::query("DELETE FROM video_uploads WHERE created_at < NOW() - INTERVAL ? DAY")
-        .bind(UPLOAD_SESSION_DAYS)
-        .execute(&state.db)
-        .await?;
+    db::query(
+        "DELETE FROM video_uploads WHERE created_at < NOW() - make_interval(days => ?::integer)",
+    )
+    .mysql("DELETE FROM video_uploads WHERE created_at < NOW() - INTERVAL ? DAY")
+    .bind(UPLOAD_SESSION_DAYS as i32)
+    .execute(&state.db)
+    .await?;
 
     let session = state
         .youtube
@@ -610,7 +621,7 @@ async fn start_upload(
         )
         .await?;
     let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    db::query(
         "INSERT INTO video_uploads (id, session_url, subject_id, title, description, language_id, \
          sort_order, is_published, size, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -641,7 +652,7 @@ async fn start_upload(
 
 /// The caller's own unfinished upload.
 async fn load_upload(state: &AppState, id: &str, user: &AuthUser) -> AppResult<UploadRow> {
-    sqlx::query_as(
+    db::query_as(
         "SELECT id, session_url, subject_id, title, description, language_id, sort_order, \
          is_published, size, received, created_by FROM video_uploads WHERE id = ? AND created_by = ?",
     )
@@ -661,14 +672,14 @@ async fn finish_upload(
     actor: Actor,
 ) -> AppResult<UploadState> {
     let mut tx = state.db.begin().await?;
-    let removed = sqlx::query("DELETE FROM video_uploads WHERE id = ?")
+    let removed = db::query("DELETE FROM video_uploads WHERE id = ?")
         .bind(&row.id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?
         .rows_affected();
     let video_id = if removed == 1 {
-        let id = insert_video(
-            &mut *tx,
+        let id = insert_video_tx(
+            &mut tx,
             NewVideo {
                 subject_id: row.subject_id,
                 title: &row.title,
@@ -689,7 +700,7 @@ async fn finish_upload(
     } else {
         tx.rollback().await?;
         let found: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM videos WHERE youtube_id = ? ORDER BY id DESC LIMIT 1")
+            db::query_as("SELECT id FROM videos WHERE youtube_id = ? ORDER BY id DESC LIMIT 1")
                 .bind(youtube_id)
                 .fetch_optional(&state.db)
                 .await?;
@@ -714,7 +725,7 @@ async fn apply_progress(
     match progress {
         Progress::Done(youtube_id) => finish_upload(state, row, &youtube_id, actor).await,
         Progress::Incomplete(next) => {
-            sqlx::query("UPDATE video_uploads SET received = ? WHERE id = ?")
+            db::query("UPDATE video_uploads SET received = ? WHERE id = ?")
                 .bind(next as i64)
                 .bind(&row.id)
                 .execute(&state.db)
@@ -806,7 +817,7 @@ async fn cancel_upload(
 ) -> AppResult<StatusCode> {
     let row = load_upload(&state, &id, &user).await?;
     state.youtube.cancel_upload(&row.session_url).await;
-    sqlx::query("DELETE FROM video_uploads WHERE id = ?")
+    db::query("DELETE FROM video_uploads WHERE id = ?")
         .bind(&row.id)
         .execute(&state.db)
         .await?;

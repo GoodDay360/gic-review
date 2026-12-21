@@ -91,12 +91,17 @@ impl IntoResponse for AppError {
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
         if let sqlx::Error::Database(db_err) = &err {
-            // MySQL duplicate key (1062) and FK violations (1451/1452).
+            // PostgreSQL unique (23505), FK (23503) and RESTRICT (23001) violations.
             match db_err.kind() {
                 sqlx::error::ErrorKind::UniqueViolation => {
                     return Self::Conflict("a record with this value already exists".into());
                 }
                 sqlx::error::ErrorKind::ForeignKeyViolation => {
+                    return Self::Conflict(
+                        "this record is still referenced by other records".into(),
+                    );
+                }
+                _ if db_err.code().as_deref() == Some("23001") => {
                     return Self::Conflict(
                         "this record is still referenced by other records".into(),
                     );

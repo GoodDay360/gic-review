@@ -11,7 +11,7 @@ managers can (on all content) and also manage accounts, API keys, categories and
 | Part | Stack | Folder |
 |---|---|---|
 | Frontend | Vue 3 + TypeScript + Vite + Vuetify 4 (Material Design Icons) + Tailwind CSS 4 + Pinia + Vue Router, AOS + animate.css, Catppuccin theme | `frontend/` |
-| Backend | Rust + Axum + Tokio + SQLx (MySQL 8), Cloudflare R2 via `aws-sdk-s3` | `backend/` |
+| Backend | Rust + Axum + Tokio + SQLx (PostgreSQL / MySQL), Cloudflare R2 via `aws-sdk-s3` | `backend/` |
 
 The two projects are fully separate (own dependencies, own `.env`) and talk only over HTTP.
 
@@ -19,7 +19,7 @@ The two projects are fully separate (own dependencies, own `.env`) and talk only
 
 - Rust (stable). `sqlx-cli` is optional, only for creating new migration files (`sqlx migrate add <name>`)
 - [Bun](https://bun.sh) 1.3+ (the frontend uses Bun only; don't use npm, yarn or pnpm)
-- MySQL 8 (an empty database, e.g. `CREATE DATABASE gic_review CHARACTER SET utf8mb4;`)
+- PostgreSQL or MySQL 8 (an empty database, e.g. PostgreSQL `CREATE DATABASE gic_review OWNER gicreview;`; MySQL `CREATE DATABASE gic_review CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`)
 - A Cloudflare R2 bucket with **public access** enabled (custom domain or `r2.dev` URL) and
   an R2 API token (Object Read & Write)
 
@@ -41,8 +41,7 @@ wrong, if a required variable is missing.
 Checks: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`.
 The database tests use the same `DB_*` connection but the database named in `DB_TEST_NAME`
 (`gic_review_test`), which they wipe before each test; your real database is never touched.
-Create it once: `CREATE DATABASE gic_review_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
-`GRANT ALL PRIVILEGES ON gic_review_test.* TO 'gicreview'@'%';`. With `DB_*` empty they are skipped.
+Create it once: PostgreSQL `CREATE DATABASE gic_review_test OWNER gicreview;` (or MySQL `CREATE DATABASE gic_review_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;` and grant access). Set `DB_TYPE=postgresql` or `DB_TYPE=mysql` to match. With `DB_*` empty they are skipped.
 
 ## Frontend
 
@@ -62,8 +61,7 @@ bun run lint && bun run format:check
 `https://gic.example.com`: link previews in Telegram/Discord/WhatsApp need absolute URLs, so set it
 before building for production).
 
-`backend/.env` holds all secrets: `DB_*` (the only database settings; SSL is required by default, set
-`DB_SSL_REQUIRED=false` for a local MySQL without SSL), `JWT_SECRET`
+`backend/.env` holds all secrets: `DB_*` (the only database settings; `DB_TYPE=postgresql` or `mysql`, SSL is required by default, set `DB_SSL_REQUIRED=false` for a local database without SSL), `JWT_SECRET`
 (`openssl rand -hex 64`), `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `R2_*`, upload limits, and the cache size (`CACHE_MAX_MB`, default 32; `CACHE_TTL_SECONDS`). Both
 `.env` files are git-ignored; only the `.env.example` templates are committed.
 
@@ -95,8 +93,9 @@ Set the environment variables from `backend/.env.example` in the platform's dash
 `BACKEND_PORT` (the image and platform set them) and `DB_TEST_NAME` (tests only).
 
 Things to know:
-- **Database:** the cloud service must reach your MySQL, so use a hosted MySQL (Railway MySQL,
-  Aiven, PlanetScale-compatible, a VPS…), not one on your own machine. Keep `DB_SSL_REQUIRED=true`.
+- **Database:** set `DB_TYPE` to `postgresql` or `mysql` and point `DB_*` at a database the cloud
+  service can reach (Railway, Render, Neon, Supabase, a managed MySQL host, a VPS…), not one on
+  your own machine. Keep `DB_SSL_REQUIRED=true`.
 - **Cookie compatibility:** cross-site sessions use a `Partitioned` cookie. Set `FRONTEND_URL` to
   the exact dashboard origin. Browsers without partitioned-cookie support need a shared custom
   domain or same-origin API proxy instead. API keys work from anywhere regardless.

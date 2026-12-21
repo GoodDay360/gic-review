@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api_keys::{self, ApiScope},
     config::Config,
+    db,
     error::{AppError, AppResult},
     state::AppState,
 };
@@ -238,7 +239,7 @@ fn bearer(parts: &Parts) -> Option<Option<String>> {
 }
 
 async fn load_active_user(state: &AppState, user_id: i64) -> AppResult<Option<(UserRow, Role)>> {
-    let row: Option<UserRow> = sqlx::query_as(concat!(
+    let row: Option<UserRow> = db::query_as(concat!(
         "SELECT ",
         user_columns!(),
         " FROM users WHERE id = ?"
@@ -266,7 +267,7 @@ async fn authenticate_api_key(state: &AppState, key: &str) -> AppResult<Option<A
     if !api_keys::looks_like_key(key) {
         return Ok(None);
     }
-    let found: Option<KeyLookup> = sqlx::query_as(
+    let found: Option<KeyLookup> = db::query_as(
         "SELECT id, user_id, scopes FROM api_keys \
          WHERE key_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())",
     )
@@ -280,7 +281,11 @@ async fn authenticate_api_key(state: &AppState, key: &str) -> AppResult<Option<A
     let Some((row, role)) = load_active_user(state, found.user_id).await? else {
         return Ok(None);
     };
-    sqlx::query(
+    db::query(
+        "UPDATE api_keys SET last_used_at = NOW() \
+         WHERE id = ? AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '1 minute')",
+    )
+    .mysql(
         "UPDATE api_keys SET last_used_at = NOW() \
          WHERE id = ? AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL 1 MINUTE)",
     )

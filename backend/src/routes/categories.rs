@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     access::{self, Actor},
     auth::{ContentManager, RequireEditor, RequireEditorSession},
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     models::{
@@ -45,7 +46,7 @@ pub fn router() -> Router<AppState> {
 async fn categories_with_counts(state: &AppState) -> AppResult<Vec<CategoryDto>> {
     let categories = all_categories(state).await?;
     let counts: Vec<(i64, i64)> =
-        sqlx::query_as("SELECT category_id, COUNT(*) FROM subjects GROUP BY category_id")
+        db::query_as("SELECT category_id, COUNT(*) FROM subjects GROUP BY category_id")
             .fetch_all(&state.db)
             .await?;
     Ok(categories
@@ -84,19 +85,21 @@ async fn list_categories(
         return Ok(Json(categories_with_counts(&state).await?).into_response());
     }
     let search = q.search();
-    let pattern = search.as_ref().map(|s| format!("%{s}%"));
+    let pattern = search
+        .as_ref()
+        .map(|s| format!("%{s}%"))
+        .unwrap_or_else(|| "%".to_string());
     let limit = q.limit();
-    let rows: Vec<CategoryListRow> = sqlx::query_as(
+    let rows: Vec<CategoryListRow> = db::query_as(
         "SELECT y.id, y.slug, y.name, y.description, y.sort_order, y.created_by, \
          y.created_at, y.updated_at, \
          (SELECT COUNT(*) FROM subjects s WHERE s.category_id = y.id) AS subject_count \
          FROM categories y \
-         WHERE (? IS NULL OR y.name LIKE ? OR COALESCE(y.description, '') LIKE ?) \
+         WHERE (LOWER(y.name) LIKE LOWER(?) OR LOWER(COALESCE(y.description, '')) LIKE LOWER(?)) \
          ORDER BY y.sort_order, y.name LIMIT ? OFFSET ?",
     )
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
-    .bind(pattern.as_deref())
+    .bind(&pattern)
+    .bind(&pattern)
     .bind(limit + 1)
     .bind(q.offset())
     .fetch_all(&state.db)
@@ -227,7 +230,7 @@ pub(crate) async fn managed_categories(
     actor: Actor,
 ) -> AppResult<Vec<ManagedCategory>> {
     let shared = access::shared_with(&state.db, actor.id).await?;
-    let owners: Vec<(i64, Option<String>)> = sqlx::query_as(
+    let owners: Vec<(i64, Option<String>)> = db::query_as(
         "SELECT y.id, u.display_name FROM categories y LEFT JOIN users u ON u.id = y.created_by",
     )
     .fetch_all(&state.db)
@@ -316,20 +319,22 @@ async fn create_category(
     AppJson(body): AppJson<CategoryInput>,
 ) -> AppResult<(StatusCode, Json<CategoryDto>)> {
     let (name, slug, description, sort_order) = body.normalize()?;
-    let res = sqlx::query(
-        "INSERT INTO categories (slug, name, description, sort_order, created_by) VALUES (?, ?, ?, ?, ?)",
+    let id = db::query(
+        "INSERT INTO categories (slug, name, description, sort_order, created_by) \
+         VALUES (?, ?, ?, ?, ?) RETURNING id",
+    )
+    .mysql(
+        "INSERT INTO categories (slug, name, description, sort_order, created_by) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(&slug)
     .bind(&name)
     .bind(&description)
     .bind(sort_order)
     .bind(user.id)
-    .execute(&state.db)
+    .return_id(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(load(&state, res.last_insert_id() as i64).await?),
-    ))
+    Ok((StatusCode::CREATED, Json(load(&state, id).await?)))
 }
 
 async fn update_category(
@@ -340,7 +345,7 @@ async fn update_category(
 ) -> AppResult<Json<CategoryDto>> {
     access::require_category(&state.db, Actor::of(&user), id, "change this category").await?;
     let (name, slug, description, sort_order) = body.normalize()?;
-    sqlx::query(
+    db::query(
         "UPDATE categories SET slug = ?, name = ?, description = ?, sort_order = ? WHERE id = ?",
     )
     .bind(&slug)
@@ -365,7 +370,7 @@ async fn delete_category(
             "move or delete this category's subjects first".into(),
         ));
     }
-    sqlx::query("DELETE FROM categories WHERE id = ?")
+    db::query("DELETE FROM categories WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await?;
@@ -374,7 +379,7 @@ async fn delete_category(
 
 /// Used by subject create/update to validate `category_id`.
 pub async fn ensure_category(state: &AppState, category_id: i64) -> AppResult<()> {
-    let found: Option<CategoryRow> = sqlx::query_as(concat!(
+    let found: Option<CategoryRow> = db::query_as(concat!(
         "SELECT ",
         category_columns!(),
         " FROM categories WHERE id = ?"

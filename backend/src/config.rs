@@ -5,12 +5,53 @@
 
 use std::{env, fmt};
 
-use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppEnv {
     Development,
     Production,
+}
+
+/// Database engine selected by `DB_TYPE` in `backend/.env`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbType {
+    Postgresql,
+    MySql,
+}
+
+impl DbType {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "postgresql" => Some(Self::Postgresql),
+            "mysql" => Some(Self::MySql),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgresql => "postgresql",
+            Self::MySql => "mysql",
+        }
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Postgresql => 5432,
+            Self::MySql => 3306,
+        }
+    }
+}
+
+/// Connection settings for the `DB_*` variables, shared by the server, migrations and tests.
+#[derive(Clone, Debug)]
+pub struct DbConfig {
+    pub db_type: DbType,
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub user: String,
+    pub password: String,
+    pub ssl_required: bool,
 }
 
 #[derive(Clone)]
@@ -20,6 +61,7 @@ pub struct Config {
     pub backend_port: u16,
     pub frontend_url: String,
 
+    pub db_type: DbType,
     pub db_host: String,
     pub db_port: u16,
     pub db_name: String,
@@ -69,6 +111,7 @@ impl fmt::Debug for Config {
             .field("backend_host", &self.backend_host)
             .field("backend_port", &self.backend_port)
             .field("frontend_url", &self.frontend_url)
+            .field("db_type", &self.db_type)
             .field("db_host", &self.db_host)
             .field("db_name", &self.db_name)
             .field("db_ssl_required", &self.db_ssl_required)
@@ -94,16 +137,17 @@ impl Config {
         self.is_production() || self.frontend_url.starts_with("https://")
     }
 
-    /// MySQL connection options built from the `DB_*` values.
-    pub fn connect_options(&self) -> MySqlConnectOptions {
-        mysql_options(
-            &self.db_host,
-            self.db_port,
-            &self.db_user,
-            &self.db_password,
-            &self.db_name,
-            self.db_ssl_required,
-        )
+    /// Connection settings built from the `DB_*` values.
+    pub fn connect_config(&self) -> DbConfig {
+        DbConfig {
+            db_type: self.db_type,
+            host: self.db_host.clone(),
+            port: self.db_port,
+            name: self.db_name.clone(),
+            user: self.db_user.clone(),
+            password: self.db_password.clone(),
+            ssl_required: self.db_ssl_required,
+        }
     }
 
     /// Load from the environment. Collects every problem before failing, so the operator
@@ -140,7 +184,6 @@ impl Config {
         };
         let frontend_url = req("FRONTEND_URL");
         let db_host = req("DB_HOST");
-        let db_port_raw = optional("DB_PORT").unwrap_or_else(|| "3306".into());
         let db_name = req("DB_NAME");
         let db_user = req("DB_USER");
         let db_password = req("DB_PASSWORD");
@@ -154,6 +197,18 @@ impl Config {
         let r2_endpoint_raw = optional("R2_ENDPOINT");
         let r2_account_id = optional("R2_ACCOUNT_ID");
         let r2_public_base_url = req("R2_PUBLIC_BASE_URL");
+
+        let db_type_raw = optional("DB_TYPE").unwrap_or_else(|| "postgresql".into());
+        let db_type = match DbType::parse(&db_type_raw) {
+            Some(t) => t,
+            None => {
+                errors.push(format!(
+                    "DB_TYPE must be 'postgresql' or 'mysql' (got '{db_type_raw}')"
+                ));
+                DbType::Postgresql
+            }
+        };
+        let db_port_raw = optional("DB_PORT").unwrap_or_else(|| db_type.default_port().to_string());
         let max_img_raw = optional("MAX_IMAGE_SIZE_MB").unwrap_or_else(|| "5".into());
         let max_html_raw = optional("MAX_REVIEW_HTML_SIZE_MB").unwrap_or_else(|| "10".into());
         let max_uploads_raw =
@@ -249,6 +304,7 @@ impl Config {
             backend_host,
             backend_port,
             frontend_url: frontend_url.trim_end_matches('/').to_string(),
+            db_type,
             db_host,
             db_port,
             db_name,
@@ -276,7 +332,7 @@ impl Config {
 }
 
 /// `DB_SSL_REQUIRED=true|false` (default true).
-/// - `true`: the MySQL connection must use SSL/TLS, otherwise connecting fails.
+/// - `true`: the PostgreSQL connection must use SSL/TLS, otherwise connecting fails.
 /// - `false`: SSL is not required (it is still used when the server offers it).
 pub fn db_ssl_required_from_env() -> Result<bool, String> {
     match optional("DB_SSL_REQUIRED").map(|v| v.to_ascii_lowercase()) {
@@ -287,32 +343,10 @@ pub fn db_ssl_required_from_env() -> Result<bool, String> {
     }
 }
 
-fn mysql_options(
-    host: &str,
-    port: u16,
-    user: &str,
-    password: &str,
-    db: &str,
-    ssl_required: bool,
-) -> MySqlConnectOptions {
-    MySqlConnectOptions::new()
-        .host(host)
-        .port(port)
-        .username(user)
-        .password(password)
-        .database(db)
-        .charset("utf8mb4")
-        .ssl_mode(if ssl_required {
-            MySqlSslMode::Required
-        } else {
-            MySqlSslMode::Preferred
-        })
-}
-
 /// Database connection options from `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`
 /// and the optional `DB_SSL_REQUIRED` only (no JWT/R2 needed). Used by `cargo run -- migrate` and by the integration tests, so a
 /// separate `DATABASE_URL` is never required.
-pub fn db_options_from_env() -> Result<MySqlConnectOptions, String> {
+pub fn db_options_from_env() -> Result<DbConfig, String> {
     let mut missing = Vec::new();
     let mut get = |name: &str| {
         optional(name).unwrap_or_else(|| {
@@ -320,6 +354,9 @@ pub fn db_options_from_env() -> Result<MySqlConnectOptions, String> {
             String::new()
         })
     };
+    let db_type_raw = optional("DB_TYPE").unwrap_or_else(|| "postgresql".into());
+    let db_type = DbType::parse(&db_type_raw)
+        .ok_or_else(|| format!("DB_TYPE must be 'postgresql' or 'mysql' (got '{db_type_raw}')"))?;
     let host = get("DB_HOST");
     let name = get("DB_NAME");
     let user = get("DB_USER");
@@ -333,16 +370,17 @@ pub fn db_options_from_env() -> Result<MySqlConnectOptions, String> {
                 .map_err(|_| format!("DB_PORT must be a number (got '{p}')"))
         })
         .transpose()?
-        .unwrap_or(3306);
+        .unwrap_or_else(|| db_type.default_port());
     let ssl_required = db_ssl_required_from_env()?;
-    Ok(mysql_options(
-        &host,
+    Ok(DbConfig {
+        db_type,
+        host,
         port,
-        &user,
-        &password,
-        &name,
+        name,
+        user,
+        password,
         ssl_required,
-    ))
+    })
 }
 
 /// Read a variable, treating empty strings as missing. Strips a trailing ` # comment`

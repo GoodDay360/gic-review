@@ -10,17 +10,15 @@ use axum::{
 use gic_review_api::{
     build_router,
     cache::ResponseCache,
-    config::{AppEnv, Config},
+    config::{AppEnv, Config, DbType},
+    db::{self, Db},
     rate_limit::RateLimiter,
     state::AppState,
     storage::Storage,
     youtube::YouTube,
 };
 use http_body_util::BodyExt;
-use sqlx::{
-    MySqlPool,
-    mysql::{MySqlConnectOptions, MySqlPoolOptions},
-};
+use sqlx::AssertSqlSafe;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
@@ -32,6 +30,7 @@ pub fn test_config() -> Config {
         frontend_url: "http://localhost:5173".into(),
         db_host: "127.0.0.1".into(),
         db_port: 1,
+        db_type: DbType::Postgresql,
         db_name: "unused".into(),
         db_user: "unused".into(),
         db_password: "unused".into(),
@@ -56,7 +55,7 @@ pub fn test_config() -> Config {
     }
 }
 
-pub fn app_with_pool(db: MySqlPool) -> Router {
+pub fn app_with_pool(db: Db) -> Router {
     let config = test_config();
     let youtube = Arc::new(YouTube::new(&config));
     build_router(AppState {
@@ -74,11 +73,10 @@ pub fn app_with_pool(db: MySqlPool) -> Router {
 /// An app whose database pool points nowhere. Requests that are rejected before any
 /// query (auth checks, rate limiting) behave exactly as in production.
 pub fn app_without_db() -> Router {
-    let opts = MySqlConnectOptions::new().host("127.0.0.1").port(1);
-    let pool = MySqlPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy_with(opts);
-    app_with_pool(pool)
+    let db = test_config()
+        .connect_config()
+        .connect_lazy(Duration::from_millis(200));
+    app_with_pool(db)
 }
 
 pub struct TestResponse {
@@ -159,11 +157,11 @@ pub async fn send_auth(
 }
 
 /// Database tests share ONE database, `DB_TEST_NAME` from `backend/.env` (e.g. `gic_review_test`),
-/// on the server from the other `DB_*` values (no `DATABASE_URL`). It must already exist and `DB_USER`
-/// needs all privileges on it. Each test takes a lock (so they run one at a time), wipes the
-/// tables, and re-applies the migrations. The real `DB_NAME` database is never touched.
+/// on the PostgreSQL server from the other `DB_*` values (no `DATABASE_URL`). It must already exist
+/// and `DB_USER` needs all privileges on it. Each test takes a lock (so they run one at a time),
+/// wipes the tables, and re-applies the migrations. The real `DB_NAME` database is never touched.
 pub struct TestDb {
-    pub pool: MySqlPool,
+    pub db: Db,
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
@@ -180,7 +178,7 @@ pub async fn test_db() -> Option<TestDb> {
             return None;
         }
     };
-    let real_name = options.get_database().expect("DB_NAME is set").to_string();
+    let real_name = options.name.clone();
     let test_name = std::env::var("DB_TEST_NAME")
         .ok()
         .map(|v| v.split(" #").next().unwrap_or_default().trim().to_string())
@@ -193,65 +191,92 @@ pub async fn test_db() -> Option<TestDb> {
         test_name, real_name,
         "DB_TEST_NAME must be a different database than DB_NAME (tests wipe it)"
     );
+    // The production database lives on a remote host; never let local tests connect to it.
+    let local_host = matches!(
+        options.host.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    );
+    assert!(
+        local_host,
+        "refusing to run database tests against non-local DB_HOST '{}'; use localhost/127.0.0.1 only",
+        options.host
+    );
 
     let lock = TEST_DB_LOCK.lock().await;
 
-    // One connection, so FOREIGN_KEY_CHECKS=0 applies to every DROP below.
-    let pool = MySqlPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options.clone().database(&test_name))
+    let test_config = options.with_database(&test_name);
+    let db = test_config
+        .connect(1, Duration::from_secs(10))
         .await
         .unwrap_or_else(|e| {
             panic!(
                 "cannot use the test database `{test_name}`. Create it and grant access:\n  \
-                 CREATE DATABASE {test_name} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n  \
-                 GRANT ALL PRIVILEGES ON {test_name}.* TO '<DB_USER>'@'%';\n({e})"
+                 CREATE DATABASE {test_name} OWNER <DB_USER>;\n({e})"
             )
         });
 
     // Wipe every table (including sqlx's migration history) so each test starts empty.
-    let tables: Vec<(String,)> = sqlx::query_as(
-        "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
-         WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("cannot list tables in the test database");
-    sqlx::query("SET FOREIGN_KEY_CHECKS = 0")
-        .execute(&pool)
-        .await
-        .unwrap();
-    for (table,) in tables {
-        // Table names come from information_schema of the test database itself.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP TABLE IF EXISTS `{}`",
-            table.replace('`', "``")
-        )))
-        .execute(&pool)
-        .await
-        .expect("cannot drop a table in the test database");
+    match &db {
+        Db::Postgres(pool) => {
+            let tables: Vec<(String,)> = sqlx::query_as::<_, (String,)>(
+                "SELECT table_name::text FROM information_schema.tables \
+                 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'",
+            )
+            .fetch_all(pool)
+            .await
+            .expect("cannot list tables in the test database");
+            for (table,) in tables {
+                sqlx::query(AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS \"{}\" CASCADE",
+                    table.replace('"', "\"\"")
+                )))
+                .execute(pool)
+                .await
+                .expect("cannot drop a table in the test database");
+            }
+        }
+        Db::MySql(pool) => {
+            let tables: Vec<(String,)> = sqlx::query_as::<_, (String,)>(
+                "SELECT table_name FROM information_schema.tables \
+                 WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
+            )
+            .fetch_all(pool)
+            .await
+            .expect("cannot list tables in the test database");
+            sqlx::query("SET FOREIGN_KEY_CHECKS = 0")
+                .execute(pool)
+                .await
+                .unwrap();
+            for (table,) in tables {
+                sqlx::query(AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS `{}`",
+                    table.replace('`', "``")
+                )))
+                .execute(pool)
+                .await
+                .expect("cannot drop a table in the test database");
+            }
+            sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
     }
-    sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
+    db.close().await;
 
-    let pool = MySqlPoolOptions::new()
-        .max_connections(5)
-        .connect_with(options.database(&test_name))
+    let db = test_config
+        .connect(5, Duration::from_secs(10))
         .await
         .expect("cannot reconnect to the test database");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
+    db::run_migrations(&db, options.db_type)
         .await
         .expect("migrations failed on the test database");
-    Some(TestDb { pool, _lock: lock })
+    Some(TestDb { db, _lock: lock })
 }
 
 impl TestDb {
     /// Release the connections (the data stays until the next test wipes it).
     pub async fn cleanup(self) {
-        self.pool.close().await;
+        self.db.close().await;
     }
 }

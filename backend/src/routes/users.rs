@@ -12,6 +12,7 @@ use validator::Validate;
 
 use crate::{
     auth::{RequireAdmin, UserDto, UserRow, hash_password, user_columns},
+    db,
     error::{AppError, AppResult},
     extract::AppJson,
     state::AppState,
@@ -48,7 +49,7 @@ struct ResetPassword {
 }
 
 async fn load(state: &AppState, id: i64) -> AppResult<UserRow> {
-    sqlx::query_as(concat!(
+    db::query_as(concat!(
         "SELECT ",
         user_columns!(),
         " FROM users WHERE id = ?"
@@ -79,7 +80,7 @@ async fn list_users(
     _admin: RequireAdmin,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<UserDto>>> {
-    let rows: Vec<UserRow> = sqlx::query_as(concat!(
+    let rows: Vec<UserRow> = db::query_as(concat!(
         "SELECT ",
         user_columns!(),
         " FROM users ORDER BY role, display_name"
@@ -96,7 +97,11 @@ async fn create_user(
 ) -> AppResult<(StatusCode, Json<UserDto>)> {
     body.validate()?;
     let password_hash = hash(body.password).await?;
-    let res = sqlx::query(
+    let id = db::query(
+        "INSERT INTO users (email, password_hash, display_name, role, is_active, created_by) \
+         VALUES (?, ?, ?, 'manager', TRUE, ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO users (email, password_hash, display_name, role, is_active, created_by) \
          VALUES (?, ?, ?, 'manager', TRUE, ?)",
     )
@@ -104,9 +109,9 @@ async fn create_user(
     .bind(password_hash)
     .bind(body.display_name.trim())
     .bind(admin.id)
-    .execute(&state.db)
+    .return_id(&state.db)
     .await?;
-    let user = load(&state, res.last_insert_id() as i64).await?;
+    let user = load(&state, id).await?;
     tracing::info!(admin_id = admin.id, user_id = user.id, "manager created");
     Ok((StatusCode::CREATED, Json(user.into())))
 }
@@ -119,7 +124,7 @@ async fn update_user(
 ) -> AppResult<Json<UserDto>> {
     body.validate()?;
     let user = load_manager(&state, id).await?;
-    sqlx::query("UPDATE users SET is_active = ?, display_name = ? WHERE id = ?")
+    db::query("UPDATE users SET is_active = ?, display_name = ? WHERE id = ?")
         .bind(body.is_active.unwrap_or(user.is_active))
         .bind(
             body.display_name
@@ -142,7 +147,7 @@ async fn reset_password(
     load_manager(&state, id).await?;
     let password_hash = hash(body.password).await?;
     // Also signs the manager out of every session (tokens issued before now are rejected).
-    sqlx::query(
+    db::query(
         "UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?",
     )
     .bind(password_hash)
@@ -162,25 +167,26 @@ async fn delete_user(
     // existing with no owner (admins manage them). Quizzes/reviews they created stay where
     // they are (created_by becomes NULL) and remain managed by the category's owner and admins.
     let mut tx = state.db.begin().await?;
-    sqlx::query(
-        "UPDATE categories y SET y.created_by = \
+    db::query(
+        "UPDATE categories y SET created_by = \
            (SELECT s.user_id FROM category_shares s WHERE s.category_id = y.id \
             ORDER BY s.created_at, s.user_id LIMIT 1) \
          WHERE y.created_by = ?",
     )
     .bind(id)
-    .execute(&mut *tx)
+    .execute_tx(&mut tx)
     .await?;
     // New owners no longer need a share entry for their own category.
-    sqlx::query(
-        "DELETE s FROM category_shares s JOIN categories y ON y.id = s.category_id WHERE s.user_id = y.created_by",
+    db::query(
+        "DELETE FROM category_shares WHERE EXISTS (SELECT 1 FROM categories y \
+         WHERE y.id = category_shares.category_id AND y.created_by = category_shares.user_id)",
     )
-    .execute(&mut *tx)
+    .execute_tx(&mut tx)
     .await?;
     // Deleting the user also removes their API keys and the shares they received.
-    sqlx::query("DELETE FROM users WHERE id = ?")
+    db::query("DELETE FROM users WHERE id = ?")
         .bind(id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

@@ -11,8 +11,8 @@ use axum::{
 };
 use std::collections::BTreeSet;
 
+use crate::db::{self, Db, QueryBuilder};
 use serde::Serialize;
-use sqlx::{MySql, QueryBuilder};
 
 use crate::{
     access::{self, AccessInfo, Actor, Content},
@@ -134,7 +134,7 @@ async fn parse_form(state: &AppState, mut multipart: Multipart) -> AppResult<Rev
 }
 
 async fn load(state: &AppState, id: i64) -> AppResult<ReviewRow> {
-    sqlx::query_as(concat!(
+    db::query_as(concat!(
         "SELECT ",
         review_columns!(),
         " FROM interactive_reviews WHERE id = ?"
@@ -174,7 +174,7 @@ async fn list_reviews(
     let actor = Actor::of(&user);
     let page = q.page();
     let limit = q.is_paged().then(|| page.limit());
-    let mut query = QueryBuilder::<MySql>::new(concat!(
+    let mut query = QueryBuilder::new(concat!(
         "SELECT ",
         review_columns!(),
         " FROM interactive_reviews WHERE TRUE"
@@ -193,11 +193,11 @@ async fn list_reviews(
     if let Some(search) = page.search() {
         let pattern = format!("%{search}%");
         query
-            .push(" AND (interactive_reviews.title LIKE ")
+            .push(" AND (LOWER(interactive_reviews.title) LIKE LOWER(")
             .push_bind(pattern.clone())
-            .push(" OR interactive_reviews.slug LIKE ")
+            .push(") OR LOWER(interactive_reviews.slug) LIKE LOWER(")
             .push_bind(pattern)
-            .push(")");
+            .push("))");
     }
     access::push_manageable_filter(&mut query, "interactive_reviews", actor);
     query.push(" ORDER BY subject_id, sort_order, title, id");
@@ -264,7 +264,7 @@ async fn create_review(
             "slug: could not derive a slug from the title; please provide one".into(),
         ));
     }
-    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM subjects WHERE id = ?")
+    let exists: Option<(i64,)> = db::query_as("SELECT id FROM subjects WHERE id = ?")
         .bind(subject_id)
         .fetch_optional(&state.db)
         .await?;
@@ -281,7 +281,11 @@ async fn create_review(
         .put(&key, html, HTML_CONTENT_TYPE, HTML_CACHE)
         .await?;
 
-    let res = sqlx::query(
+    let res = db::query(
+        "INSERT INTO interactive_reviews (subject_id, title, slug, r2_key, sort_order, is_published, created_by) \
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .mysql(
         "INSERT INTO interactive_reviews (subject_id, title, slug, r2_key, sort_order, is_published, created_by) \
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -292,16 +296,15 @@ async fn create_review(
     .bind(form.sort_order.unwrap_or(0))
     .bind(form.is_published.unwrap_or(false))
     .bind(user.id)
-    .execute(&state.db)
+    .return_id(&state.db)
     .await;
-    let res = match res {
-        Ok(r) => r,
+    let id = match res {
+        Ok(id) => id,
         Err(e) => {
             state.storage.delete_many_best_effort([&key]).await;
             return Err(e.into());
         }
     };
-    let id = res.last_insert_id() as i64;
     set_review_images(&state.db, id, &image_keys).await?;
     Ok((
         StatusCode::CREATED,
@@ -340,7 +343,7 @@ async fn update_review(
     }
     let slug = form.slug.filter(|s| !s.is_empty()).unwrap_or(existing.slug);
     // Note: the R2 key keeps its original subject prefix even if the subject changes.
-    sqlx::query(
+    db::query(
         "UPDATE interactive_reviews SET subject_id = ?, title = ?, slug = ?, sort_order = ?, \
          is_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
@@ -364,7 +367,7 @@ async fn delete_review(
         .await?
         .require_owner("delete this review")?;
     let existing = load(&state, id).await?;
-    sqlx::query("DELETE FROM interactive_reviews WHERE id = ?")
+    db::query("DELETE FROM interactive_reviews WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await?;
@@ -375,39 +378,39 @@ async fn delete_review(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn review_image_insert(review_id: i64, key: &str) -> db::DbQuery {
+    db::query(
+        "INSERT INTO review_images (review_id, image_key) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    )
+    .mysql("INSERT IGNORE INTO review_images (review_id, image_key) VALUES (?, ?)")
+    .bind(review_id)
+    .bind(key)
+}
+
 /// Record that review `review_id` uses `keys`, keeping any rows it already has.
-async fn add_review_images<'e, E>(db: E, review_id: i64, keys: &BTreeSet<String>) -> AppResult<()>
-where
-    E: sqlx::Executor<'e, Database = MySql>,
-{
-    if keys.is_empty() {
-        return Ok(());
+async fn add_review_images(db: &Db, review_id: i64, keys: &BTreeSet<String>) -> AppResult<()> {
+    for key in keys {
+        review_image_insert(review_id, key).execute(db).await?;
     }
-    let mut qb =
-        QueryBuilder::<MySql>::new("INSERT IGNORE INTO review_images (review_id, image_key) ");
-    qb.push_values(keys, |mut row, key| {
-        row.push_bind(review_id).push_bind(key);
-    });
-    qb.build().execute(db).await?;
     Ok(())
 }
 
 /// Replace the images review `review_id` uses with exactly `keys` (found in its stored
 /// HTML), and mark the review as indexed. The orphan cleanup treats these keys as in use.
-pub async fn set_review_images(
-    db: &sqlx::MySqlPool,
-    review_id: i64,
-    keys: &BTreeSet<String>,
-) -> AppResult<()> {
+pub async fn set_review_images(db: &Db, review_id: i64, keys: &BTreeSet<String>) -> AppResult<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM review_images WHERE review_id = ?")
+    db::query("DELETE FROM review_images WHERE review_id = ?")
         .bind(review_id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
-    add_review_images(&mut *tx, review_id, keys).await?;
-    sqlx::query("UPDATE interactive_reviews SET images_indexed = TRUE WHERE id = ?")
+    for key in keys {
+        review_image_insert(review_id, key)
+            .execute_tx(&mut tx)
+            .await?;
+    }
+    db::query("UPDATE interactive_reviews SET images_indexed = TRUE WHERE id = ?")
         .bind(review_id)
-        .execute(&mut *tx)
+        .execute_tx(&mut tx)
         .await?;
     tx.commit().await?;
     Ok(())
@@ -418,7 +421,7 @@ pub async fn set_review_images(
 /// cannot be read, so the cleanup never deletes images that an unscanned review may use.
 pub async fn index_unindexed_reviews(state: &AppState) -> AppResult<usize> {
     let pending: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, r2_key FROM interactive_reviews WHERE images_indexed = FALSE")
+        db::query_as("SELECT id, r2_key FROM interactive_reviews WHERE images_indexed = FALSE")
             .fetch_all(&state.db)
             .await?;
     for (id, key) in &pending {

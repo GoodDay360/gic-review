@@ -16,6 +16,7 @@ use crate::{
     access::{self, Actor, Content},
     auth::{ContentManager, RequireAdmin, RequireEditor},
     config::Config,
+    db::QueryBuilder,
     error::{AppError, AppResult},
     images,
     state::AppState,
@@ -163,7 +164,7 @@ async fn referenced_among(state: &AppState, keys: &[String]) -> AppResult<HashSe
         ("interactive_reviews", "r2_key"),
         ("review_images", "image_key"),
     ];
-    let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new("");
+    let mut qb = QueryBuilder::new("");
     for (i, (table, column)) in sources.iter().enumerate() {
         if i > 0 {
             qb.push(" UNION ");

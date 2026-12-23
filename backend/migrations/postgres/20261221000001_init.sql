@@ -199,12 +199,8 @@ CREATE TABLE IF NOT EXISTS video_languages (
     CONSTRAINT fk_video_languages_created_by FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_video_languages_name ON video_languages (lower(name));
-INSERT INTO video_languages (id, name)
-SELECT v.id, v.name
-FROM (VALUES (1::bigint, 'English'), (2::bigint, 'Khmer')) AS v(id, name)
-WHERE NOT EXISTS (
-    SELECT 1 FROM video_languages l WHERE l.id = v.id OR lower(l.name) = lower(v.name)
-);
+INSERT INTO video_languages (id, name) VALUES (1, 'English'), (2, 'Khmer')
+    ON CONFLICT DO NOTHING;
 SELECT setval(
     pg_get_serial_sequence('video_languages', 'id'),
     GREATEST((SELECT COALESCE(MAX(id), 1) FROM video_languages), 1)
@@ -256,15 +252,12 @@ CREATE INDEX IF NOT EXISTS idx_video_uploads_created ON video_uploads (created_a
 
 -- Seed data: one default category and one subject.
 INSERT INTO categories (slug, name, description, sort_order)
-SELECT 'general', 'General', 'Rename this category (e.g. I4) in the admin dashboard.', 0
-WHERE NOT EXISTS (SELECT 1 FROM categories WHERE lower(slug) = 'general');
+VALUES ('general', 'General', 'Rename this category (e.g. I4) in the admin dashboard.', 0)
+ON CONFLICT (slug) DO NOTHING;
 
 INSERT INTO subjects (category_id, slug, name, description, color, sort_order)
-SELECT c.id, 'hci', 'Human Computer Interaction',
-       'Usability, user-centred design, interaction principles and evaluation methods.',
-       'mauve', 0
-FROM categories c
-WHERE lower(c.slug) = 'general'
-  AND NOT EXISTS (
-      SELECT 1 FROM subjects s WHERE s.category_id = c.id AND lower(s.slug) = 'hci'
-  );
+VALUES ((SELECT id FROM categories WHERE slug = 'general'),
+        'hci', 'Human Computer Interaction',
+        'Usability, user-centred design, interaction principles and evaluation methods.',
+        'mauve', 0)
+ON CONFLICT (category_id, slug) DO NOTHING;
